@@ -1,5 +1,5 @@
 //! Six-category police response configuration (default: `gang_spots = 360`, others vanilla).
-//! Derived from `work/police-response-port` (GPL-3.0-or-later).
+//! Derived from an offline port of Police Response Time (GPL-3.0-or-later).
 
 use std::collections::HashSet;
 

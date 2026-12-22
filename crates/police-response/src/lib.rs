@@ -79,7 +79,8 @@ impl PoliceResponseMod {
             return Gate::Hold;
         }
 
-        if qualifies_as_gang_incident(scene, nearby_peds)
+        if self.controller.can_classify(handle)
+            && qualifies_as_gang_incident(scene, nearby_peds)
             && self
                 .controller
                 .observe(handle, Category::Gang, scene)
@@ -124,20 +125,32 @@ mod win_entry {
     use super::*;
     use larp_native::image::GameImage;
     use larp_native::log::ModLogger;
-    use larp_native::native::{hashes, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
+    use larp_native::native::{hashes, EntityHandle, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
+    use larp_native::peds::nearby_peds;
+    use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
     use larp_native::ui::ModNamespace;
 
+    use crate::gangs::RelationshipGroup;
     use crate::hooks::live as police_hooks;
+
+    /// Game time between looks for gang members while an incident can still be classified.
+    const GANG_SCAN_MS: u32 = 500;
+    /// From this wanted level on, police are never held back.
+    const MAJOR_CRIME_WANTED_LEVEL: i32 = 4;
+    /// Any police dispatch type; the detours check the real one.
+    const POLICE_DISPATCH: i32 = 1;
 
     struct LiveState {
         mod_state: PoliceResponseMod,
         logged_first_tick: bool,
         last_blocked_logged: u32,
+        last_gang_scan: Option<u32>,
     }
 
     struct LiveRuntime {
         registry: NativeRegistry,
+        story: Option<LiveStory>,
         logger: ModLogger,
         state: Mutex<LiveState>,
         _tick: TickRegistration,
@@ -184,12 +197,109 @@ mod win_entry {
         }
     }
 
+    /// The known gang members around the player.
+    fn nearby_gang(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> Vec<NearbyPed> {
+        nearby_peds(ctx, registry, player)
+            .into_iter()
+            .filter_map(|ped| {
+                let Ok(NativeValue::U64(model)) =
+                    ctx.call(registry, hashes::GET_ENTITY_MODEL, &[NativeValue::Handle(ped)])
+                else {
+                    return None;
+                };
+                let group = RelationshipGroup::from_ped_model(model);
+                if !group.is_identified_gang() {
+                    return None;
+                }
+                match ctx.call(
+                    registry,
+                    hashes::GET_ENTITY_COORDS,
+                    &[NativeValue::Handle(ped), NativeValue::Bool(true)],
+                ) {
+                    Ok(NativeValue::Vec3([x, y, z])) => Some(NearbyPed {
+                        handle: ped.0[0] as u32,
+                        group,
+                        position: Point::new(x, y, z),
+                    }),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// The player's incidents that police should be held back from right now.
+    fn held_incidents(
+        ctx: GameContext,
+        rt: &LiveRuntime,
+        st: &mut LiveState,
+        player: EntityHandle,
+        pos: Point,
+        timer_ms: u32,
+    ) -> Vec<u32> {
+        // SAFETY: `player` is the live player ped, and the helpers were verified on install.
+        let incidents = unsafe { police_hooks::poll_player_wanted_incidents(player.0[0] as u32) };
+        st.mod_state.controller.sync_active(&incidents);
+        if incidents.is_empty() {
+            return Vec::new();
+        }
+
+        let mission_state = match rt.story.map(|s| s.mission_active()) {
+            Some(false) => MissionState::FreeRoam,
+            Some(true) => MissionState::InMission,
+            None => MissionState::Unknown,
+        };
+        let is_major_crime = matches!(
+            ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Int(0)]),
+            Ok(NativeValue::Int(level)) if level >= MAJOR_CRIME_WANTED_LEVEL
+        );
+
+        let scan_due = st.last_gang_scan.is_none_or(|at| timer_ms.wrapping_sub(at) >= GANG_SCAN_MS);
+        let undecided = incidents.iter().any(|&id| st.mod_state.controller.can_classify(id));
+        let gang = if undecided && scan_due && mission_state.allows_delay() && ctx.has_script_handler() {
+            st.last_gang_scan = Some(timer_ms);
+            nearby_gang(ctx, &rt.registry, player)
+        } else {
+            Vec::new()
+        };
+
+        let mut held = Vec::new();
+        for id in incidents {
+            let held_before = st.mod_state.controller.gate(id) == Gate::Hold;
+            let gate = st.mod_state.evaluate_dispatch(
+                POLICE_DISPATCH,
+                INCIDENT_TYPE_WANTED,
+                true,
+                id,
+                pos,
+                mission_state,
+                &gang,
+                is_major_crime,
+            );
+            if (gate == Gate::Hold) != held_before {
+                rt.logger.info(&format!(
+                    "incident {id}: {gate:?} (gang members={}, {mission_state:?}, major={is_major_crime})",
+                    gang.len()
+                ));
+            }
+            if gate == Gate::Hold {
+                held.push(id);
+            }
+        }
+        held
+    }
+
     fn on_live_tick(ctx: GameContext) {
         let Some(rt) = LIVE_RUNTIME.get() else {
             return;
         };
-        let Ok(mut st) = rt.state.try_lock() else {
-            return;
+        let mut st = match rt.state.try_lock() {
+            Ok(st) => st,
+            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                // An earlier tick panicked, so nothing will ever release the police again.
+                police_hooks::set_held_incidents(&[]);
+                return;
+            }
         };
 
         // Sync cross-DLL Rent Mod scripted hideout police exclusion if active.
@@ -204,11 +314,17 @@ mod win_entry {
 
         let timer_ms = match ctx.call(&rt.registry, hashes::GET_GAME_TIMER, &[]) {
             Ok(NativeValue::Int(t)) => t as u32,
-            _ => return,
+            _ => {
+                police_hooks::set_held_incidents(&[]);
+                return;
+            }
         };
         let ped = match ctx.call(&rt.registry, hashes::PLAYER_PED_ID, &[]) {
             Ok(NativeValue::Handle(h)) if h.is_valid() => h,
-            _ => return,
+            _ => {
+                police_hooks::set_held_incidents(&[]);
+                return;
+            }
         };
         let pos = match ctx.call(
             &rt.registry,
@@ -216,7 +332,10 @@ mod win_entry {
             &[NativeValue::Handle(ped), NativeValue::Bool(true)],
         ) {
             Ok(NativeValue::Vec3([x, y, z])) => Point::new(x, y, z),
-            _ => return,
+            _ => {
+                police_hooks::set_held_incidents(&[]);
+                return;
+            }
         };
         let in_world = pos.x.abs() > 0.01 || pos.y.abs() > 0.01 || pos.z.abs() > 0.01;
         let is_dead = matches!(
@@ -226,16 +345,10 @@ mod win_entry {
 
         // Poll live CWantedIncident slots and update PLAYER_PED_PTR for the 4 native detours.
         if in_world {
-            let active_incidents = unsafe { police_hooks::poll_player_wanted_incidents(ped.0[0] as u32) };
-            let mut should_hold = false;
-            for inc_id in active_incidents {
-                if st.mod_state.controller.gate(inc_id) == Gate::Hold {
-                    should_hold = true;
-                }
-            }
-            police_hooks::set_holding(should_hold && !is_dead);
+            let held = held_incidents(ctx, rt, &mut st, ped, pos, timer_ms);
+            police_hooks::set_held_incidents(if is_dead { &[] } else { &held });
         } else {
-            police_hooks::set_holding(false);
+            police_hooks::set_held_incidents(&[]);
         }
 
         if !st.logged_first_tick && in_world {
@@ -282,6 +395,10 @@ mod win_entry {
             logger.warn("native prologue bind failed; remaining inactive");
             return;
         };
+        let story = LiveStory::bind(&image);
+        if story.is_none() {
+            logger.warn("mission flag not found; police will never be delayed");
+        }
         let Ok(tick) = TickRegistration::install(&image, on_live_tick) else {
             logger.warn("script_tick install/chain refused; remaining inactive");
             return;
@@ -292,11 +409,13 @@ mod win_entry {
         ));
         let _ = LIVE_RUNTIME.set(LiveRuntime {
             registry,
+            story,
             logger,
             state: Mutex::new(LiveState {
                 mod_state: PoliceResponseMod::new(cfg),
                 logged_first_tick: false,
                 last_blocked_logged: 0,
+                last_gang_scan: None,
             }),
             _tick: tick,
         });

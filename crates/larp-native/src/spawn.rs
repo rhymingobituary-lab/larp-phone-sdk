@@ -7,6 +7,7 @@
 
 use crate::image::GameImage;
 use crate::native::{hashes, EntityHandle, NativeRegistry, NativeValue};
+use crate::staging::FIND_RADIUS_M;
 use crate::tick::GameContext;
 
 /// Binary-verified RVA of GTA VI 1.0.2.1 `vehicle_create.submit`.
@@ -227,6 +228,98 @@ impl LiveVehicleSpawner {
         let _ = self.base;
         SpawnSubmitResult::Refused
     }
+}
+
+/// The vehicle of `model_hash` closest to `pos`, if one is within `radius_m`.
+fn closest_vehicle(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    pos: [f32; 3],
+    radius_m: f32,
+    model_hash: u64,
+) -> Option<EntityHandle> {
+    match ctx.call(
+        registry,
+        hashes::GET_CLOSEST_VEHICLE,
+        &[
+            NativeValue::Vec3(pos),
+            NativeValue::Float(radius_m),
+            NativeValue::U64(model_hash),
+            NativeValue::Int(70),
+        ],
+    ) {
+        Ok(NativeValue::Handle(veh)) if veh.is_valid() => Some(veh),
+        _ => None,
+    }
+}
+
+/// The vehicles of `model_hash` around a spawn point.
+///
+/// The game only answers with the closest one, so a vehicle standing nearer would hide the one just
+/// spawned. Asking from several points around `pos` finds the others.
+pub fn vehicles_near(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    pos: [f32; 3],
+    model_hash: u64,
+) -> Vec<EntityHandle> {
+    const HALF: f32 = FIND_RADIUS_M / 2.0;
+    let mut vehicles: Vec<EntityHandle> =
+        closest_vehicle(ctx, registry, pos, FIND_RADIUS_M, model_hash).into_iter().collect();
+    if vehicles.is_empty() {
+        return vehicles;
+    }
+    for (dx, dy) in [
+        (0.0, 0.0), (HALF, 0.0), (-HALF, 0.0), (0.0, HALF), (0.0, -HALF),
+        (HALF, HALF), (HALF, -HALF), (-HALF, HALF), (-HALF, -HALF),
+    ] {
+        let from = [pos[0] + dx, pos[1] + dy, pos[2]];
+        if let Some(veh) = closest_vehicle(ctx, registry, from, HALF, model_hash) {
+            if !vehicles.contains(&veh) {
+                vehicles.push(veh);
+            }
+        }
+    }
+    vehicles
+}
+
+/// Whether `vehicle` still resolves to a live entity of `model_hash`. `GET_ENTITY_MODEL`
+/// answers 0 for a stale handle, unlike `SET_TAXI_LIGHTS`, which dereferences it unchecked.
+pub fn is_live_vehicle(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    vehicle: EntityHandle,
+    model_hash: u64,
+) -> bool {
+    ctx.call(registry, hashes::GET_ENTITY_MODEL, &[NativeValue::Handle(vehicle)])
+        == Ok(NativeValue::U64(model_hash))
+}
+
+/// Keeps the game from removing `vehicle`, on behalf of the script being visited.
+pub fn keep_vehicle(ctx: GameContext, registry: &NativeRegistry, vehicle: EntityHandle) {
+    let _ = ctx.call(
+        registry,
+        hashes::SET_ENTITY_AS_MISSION_ENTITY,
+        &[
+            NativeValue::Handle(vehicle),
+            NativeValue::Bool(true),
+            NativeValue::Bool(true),
+        ],
+    );
+}
+
+/// Hands a kept vehicle back to the game, which removes it once nobody is near.
+///
+/// The visited script may differ from the one [`keep_vehicle`] ran in, so this first takes the
+/// vehicle over. Needs a script handler.
+pub fn release_vehicle(ctx: GameContext, registry: &NativeRegistry, vehicle: EntityHandle) {
+    keep_vehicle(ctx, registry, vehicle);
+    let mut handle = vehicle;
+    let _ = ctx.call(
+        registry,
+        hashes::SET_ENTITY_AS_NO_LONGER_NEEDED,
+        &[NativeValue::U64(&raw mut handle as u64)],
+    );
 }
 
 /// Registers a purchased/owned vehicle directly with GTA VI `1.0.2.1` so it is owned by the

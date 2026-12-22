@@ -1,6 +1,6 @@
 //! Pure per-incident police response delay controller (GPL-3.0-or-later).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{Category, Config};
 
@@ -51,7 +51,15 @@ pub struct Controller {
     now_ms: u64,
     next_id: u64,
     tickets: BTreeMap<u64, Ticket>,
+    /// Incidents already held once. Their delay never starts over while they last.
+    served: BTreeSet<u32>,
+    /// When each incident now in progress was first seen.
+    first_seen: BTreeMap<u32, u64>,
 }
+
+/// How long after an incident starts it can still be recognised as a gang one. Later, the player
+/// may simply be driving past a gang with the police already on the way.
+const CLASSIFY_WINDOW_MS: u64 = 5_000;
 
 impl Controller {
     pub fn with_config(config: Config) -> Self {
@@ -76,6 +84,8 @@ impl Controller {
             let delta = raw.wrapping_sub(last);
             if delta > i32::MAX as u32 {
                 self.cancel_all();
+                self.served.clear();
+                self.first_seen.clear();
                 self.last_raw = Some(raw);
                 return Vec::new();
             }
@@ -115,11 +125,7 @@ impl Controller {
         if seconds == 0 {
             return None;
         }
-        if self
-            .tickets
-            .values()
-            .any(|ticket| ticket.handle == Some(handle))
-        {
+        if !self.served.insert(handle) {
             return None;
         }
         self.next_id = self.next_id.saturating_add(1);
@@ -148,11 +154,34 @@ impl Controller {
 
     /// A vanished pool entry drops its stale handle while preserving original scene + deadline.
     pub fn incident_gone(&mut self, handle: u32) {
+        self.served.remove(&handle);
         for ticket in self.tickets.values_mut() {
             if ticket.handle == Some(handle) {
                 ticket.handle = None;
             }
         }
+    }
+
+    /// Takes the incidents now in progress. Those that are over give up their handles.
+    pub fn sync_active(&mut self, active: &[u32]) {
+        let gone: Vec<u32> =
+            self.first_seen.keys().copied().filter(|handle| !active.contains(handle)).collect();
+        for handle in gone {
+            self.first_seen.remove(&handle);
+            self.incident_gone(handle);
+        }
+        for &handle in active {
+            self.first_seen.entry(handle).or_insert(self.now_ms);
+        }
+    }
+
+    /// Whether `handle` started recently enough to be recognised as a gang incident.
+    pub fn can_classify(&self, handle: u32) -> bool {
+        !self.served.contains(&handle)
+            && self
+                .first_seen
+                .get(&handle)
+                .is_none_or(|&since| self.now_ms.saturating_sub(since) <= CLASSIFY_WINDOW_MS)
     }
 
     /// Major-crime escalation immediately opens dispatch for this incident alone.

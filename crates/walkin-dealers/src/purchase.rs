@@ -183,6 +183,7 @@ impl PendingPurchase {
         }
 
         let Some(observed_after) = execute_debit(self.paid_price) else {
+            journal.abort(self.tx_id);
             return Err(BuyError::BankRefused);
         };
 

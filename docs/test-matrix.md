@@ -20,8 +20,8 @@
 1. Wire live Win32/XInput polling, game text/HUD rendering (`hud_hint`/`interaction_text`/`objective_text`), BuckMe bank pipeline (`cash.cpp` RVAs), `XGameSave` story-save hooks, and 4-site police dispatch detours.
 2. Verify each mod individually in isolated copy:
    - `larp_walkin_dealers.dll`: walk-in stand & catalog purchase, BuckMe debit, delivery, Pay 'n' Spray registration, reload, removal.
-   - `larp_rent_businesses.dll`: buy/sell across two story slots, 1-day rent payout, gang takeover through hideout boss, DLL removal/re-addition.
+   - `larp_rent_businesses.dll`: buy/sell across two story slots, 1-day rent payout, DLL removal/re-addition.
    - `larp_career_garage.dll`: all 5 jobs, outfit restore, death continuity, 3 showrooms daily rotation, garage retrieve/sell, coexistence with `larp_walkin_dealers.dll`.
-   - `larp_homes.dll`: buy home/garage, place/move/remove furniture without interior re-entry duplication, park/deliver, adopt/rehome pet & farm animal, mission cleanup, coexistence with `larp_rent_businesses.dll`.
-   - `larp_police_response.dll`: 360s free-roam gang delay, nearby officer intervention, escape + return within/after 15 game minutes (investigators without revived pursuit), major-crime escalation, mission/death/reload cancellation, Rent hideout exclusion.
+   - `larp_homes.dll`: buy home/garage, no purchase or warp during a mission, coexistence with `larp_rent_businesses.dll`.
+   - `larp_police_response.dll`: 360s free-roam gang delay, nearby officer intervention, escape + return within/after 15 game minutes, major-crime escalation, mission/death/reload cancellation, Rent hideout exclusion.
 3. Re-hash live original `<larp_data_dir>/7952987A/` and `options.ini`/`controls.ini` after every test run to confirm zero unintended changes.

@@ -91,3 +91,18 @@ fn purchase_enforces_funds_mission_model_delivery_and_save_generation() {
         .expect("showroom pickup should debit discounted amount");
     assert_eq!(d_showroom.paid_price, offer.price - 1_000);
 }
+
+#[test]
+fn a_refused_payment_does_not_block_the_next_one() {
+    let cat = DealerCatalog::default_leonida();
+    let dealer = *cat.dealer(DealerId(1)).unwrap();
+    let offer = cat.offer_by_hash(0xF061_C096_18DF_81F2).unwrap();
+    let save = SaveIdentity { slot: 100, generation: 1 };
+    let mut journal = MoneyJournal::new(ModNamespace::WalkInDealers);
+    let mut buy = |pay: fn(u64) -> Option<u64>| {
+        Purchase::begin(&mut journal, save, offer, &dealer, BankBalance(500_000), false, true, true)
+            .and_then(|p| p.commit(&mut journal, save, pay, |_, _, _| Some(77)))
+    };
+    assert_eq!(buy(|_| None).unwrap_err(), BuyError::BankRefused);
+    assert!(buy(|price| Some(500_000 - price)).is_ok());
+}

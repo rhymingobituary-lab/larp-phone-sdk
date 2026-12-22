@@ -71,3 +71,21 @@ fn ownership_and_payment_recovery_prevent_double_charge_and_free_homes() {
         }
     );
 }
+
+#[test]
+fn a_refused_payment_does_not_block_the_next_one() {
+    let home = PropertyRef::Home(HomeId(2));
+    let price = PropertyCatalog::price(home).unwrap();
+    let save = SaveIdentity { slot: 77, generation: 1 };
+    let mut journal = MoneyJournal::new(ModNamespace::Homes);
+    let mut own = Ownership::new();
+
+    let refused = own.buy(home, 0, price, save, &mut journal, 500_000, false, |_| None);
+    assert_eq!(refused, Err(OwnershipError::BankRefused));
+    assert!(!own.is_owned(home));
+    assert_eq!(own.buy(home, 0, price, save, &mut journal, 500_000, false, |a| Some(500_000 - a)), Ok(price));
+
+    assert_eq!(own.sell(home, save, &mut journal, 0, false, |_| None), Err(OwnershipError::BankRefused));
+    assert!(own.is_owned(home));
+    assert!(own.sell(home, save, &mut journal, 0, false, Some).is_ok());
+}

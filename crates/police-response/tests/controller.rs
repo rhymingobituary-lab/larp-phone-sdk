@@ -33,3 +33,58 @@ fn independent_incidents_escalation_wrap_and_reload_cancel_work() {
     assert!(c.advance(500).is_empty());
     assert_eq!(c.gate(30), Gate::Pass);
 }
+
+#[test]
+fn an_incident_is_held_only_once() {
+    let mut c = Controller::with_config(Config::default());
+    let scene = Point::new(1.0, 2.0, 3.0);
+    c.advance(0);
+    assert!(c.observe(7, Category::Gang, scene).is_some());
+    c.advance(360_000);
+    assert_eq!(c.gate(7), Gate::Pass);
+    assert!(c.observe(7, Category::Gang, scene).is_none(), "the delay must not start over");
+
+    assert!(c.observe(8, Category::Gang, scene).is_some());
+    c.escalate(8);
+    assert!(c.observe(8, Category::Gang, scene).is_none(), "nor after a major crime ended it");
+
+    // The game may use the number again for a new incident.
+    c.incident_gone(7);
+    assert!(c.observe(7, Category::Gang, scene).is_some());
+}
+
+#[test]
+fn a_chase_that_began_elsewhere_is_not_held_for_passing_a_gang() {
+    use larp_police_response::gangs::{NearbyPed, RelationshipGroup};
+    use larp_police_response::hooks::INCIDENT_TYPE_WANTED;
+    use larp_police_response::mission::MissionState;
+    use larp_police_response::PoliceResponseMod;
+
+    let scene = Point::new(1.0, 2.0, 3.0);
+    let gang: Vec<NearbyPed> = (1..=2)
+        .map(|handle| NearbyPed { handle, group: RelationshipGroup::GangByModel, position: scene })
+        .collect();
+    let mut m = PoliceResponseMod::new(Config::default());
+    let dispatch = |m: &mut PoliceResponseMod, incident, peds: &[NearbyPed]| {
+        m.evaluate_dispatch(1, INCIDENT_TYPE_WANTED, true, incident, scene, MissionState::FreeRoam, peds, false)
+    };
+
+    m.tick(0, scene, false);
+    m.controller.sync_active(&[7]);
+    assert_eq!(dispatch(&mut m, 7, &[]), Gate::Pass);
+    m.tick(30_000, scene, false);
+    m.controller.sync_active(&[7]);
+    assert_eq!(dispatch(&mut m, 7, &gang), Gate::Pass);
+
+    // One that starts among gang members is held, and stays held as the player leaves.
+    m.controller.sync_active(&[8]);
+    assert_eq!(dispatch(&mut m, 8, &gang), Gate::Hold);
+    m.tick(60_000, scene, false);
+    m.controller.sync_active(&[8]);
+    assert_eq!(dispatch(&mut m, 8, &[]), Gate::Hold);
+
+    // Once it is over, its number may be used again.
+    m.controller.sync_active(&[]);
+    m.controller.sync_active(&[8]);
+    assert_eq!(dispatch(&mut m, 8, &gang), Gate::Hold);
+}

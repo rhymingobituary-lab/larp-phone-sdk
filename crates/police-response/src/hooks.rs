@@ -86,10 +86,10 @@ pub fn apply_four_site_transaction(
 #[cfg(windows)]
 pub mod live {
     //! Live Windows x64 4-site police dispatch detours (GPL-3.0-or-later, derived from
-    //! `work/source-review/police-response-time/src/native_hooks.rs` for GTA VI 1.0.2.1).
+    //! Police Response Time's `src/native_hooks.rs` for GTA VI 1.0.2.1).
 
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
     use super::*;
 
@@ -134,7 +134,8 @@ pub mod live {
     type FnGetWantedIncidentSlot = unsafe extern "C" fn(u32, u32, u8) -> *mut u8;
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
-    static GATE_HOLDING: AtomicU8 = AtomicU8::new(0); // 0 = Open, 1 = Holding
+    /// Incidents police are being held back from; `0` is an empty place.
+    static HELD_INCIDENTS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
     static PLAYER_PED_PTR: AtomicUsize = AtomicUsize::new(0);
     static BLOCKED_TOTAL: AtomicU32 = AtomicU32::new(0);
 
@@ -147,8 +148,11 @@ pub mod live {
     static HELPER_RESOLVE_INCIDENT: AtomicUsize = AtomicUsize::new(0);
     static HELPER_GET_WANTED_SLOT: AtomicUsize = AtomicUsize::new(0);
 
-    pub fn set_holding(holding: bool) {
-        GATE_HOLDING.store(u8::from(holding), Ordering::Release);
+    /// Holds police back from exactly these incidents.
+    pub fn set_held_incidents(incidents: &[u32]) {
+        for (i, place) in HELD_INCIDENTS.iter().enumerate() {
+            place.store(incidents.get(i).copied().unwrap_or(0), Ordering::Release);
+        }
     }
 
     pub fn blocked_total() -> u32 {
@@ -157,6 +161,9 @@ pub mod live {
 
     /// Resolves the live `CPed*` from a 16-byte entity handle's low 32-bit pool handle and
     /// updates `PLAYER_PED_PTR`. Returns active `CWantedIncident` IDs across slots 0..3.
+    ///
+    /// # Safety
+    /// Call on the game's script thread, with the pool handle of the live player ped.
     pub unsafe fn poll_player_wanted_incidents(ped_pool_handle: u32) -> Vec<u32> {
         let mut out = Vec::new();
         let resolve_addr = HELPER_RESOLVE_PED.load(Ordering::Acquire);
@@ -211,8 +218,13 @@ pub mod live {
 
     unsafe fn should_block_incident(incident: *mut u8) -> bool {
         ACTIVE.load(Ordering::Acquire)
-            && GATE_HOLDING.load(Ordering::Acquire) != 0
+            && HELD_INCIDENTS.iter().any(|place| place.load(Ordering::Acquire) != 0)
             && unsafe { is_local_player_wanted_incident(incident) }
+            && {
+                // SAFETY: the call above only accepts a live incident.
+                let id = unsafe { std::ptr::read_unaligned(incident.add(INCIDENT_ID_OFF) as *const u32) };
+                id != 0 && HELD_INCIDENTS.iter().any(|place| place.load(Ordering::Acquire) == id)
+            }
     }
 
     unsafe extern "C" fn detour_can_spawn_now(incident: *mut u8) -> u8 {

@@ -7,7 +7,6 @@ pub mod pay;
 pub mod progress;
 pub mod shift;
 pub mod showrooms;
-pub mod staging;
 pub mod venues;
 
 use larp_native::money::MoneyJournal;
@@ -46,6 +45,7 @@ impl CareerMod {
 
 #[cfg(windows)]
 mod win_entry {
+    use std::collections::VecDeque;
     use std::sync::{Mutex, OnceLock};
 
     use super::*;
@@ -54,13 +54,19 @@ mod win_entry {
     use larp_native::image::GameImage;
     use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker, KeyCode};
     use larp_native::log::ModLogger;
+    use larp_native::money::{refusal_message, MoneyError};
     use larp_native::native::{hashes, EntityHandle, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
     use larp_native::native_phone::SharedNativePhone;
     use larp_native::notify::LiveNotifier;
     use larp_native::phone_ui::glass_renderer::PhoneGlassRenderer;
     use larp_native::phone_ui::PhoneScreenSnapshot;
     use larp_native::save::{SaveIdentity, SidecarStore};
-    use larp_native::spawn::{LiveVehicleSpawner, SpawnSubmitResult};
+    use larp_native::spawn::{
+        is_live_vehicle, keep_vehicle, register_owned_vehicle, release_vehicle, vehicles_near,
+        LiveVehicleSpawner, SpawnSubmitResult,
+    };
+    use larp_native::staging::StagedVehicle;
+    use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
 
     const ARRIVAL_RADIUS_M: f32 = 18.0;
@@ -79,15 +85,17 @@ mod win_entry {
         /// Spawns the current [`VenuePickupStage`]'s work vehicle, which is announced on arrival
         /// rather than on delivery.
         for_stage: bool,
-        register_owned: bool,
         preset_hash: Option<u32>,
     }
 
-    struct PendingOwnedRegistration {
+    const NO_DELIVERY: &str = "Vehicle delivery is not available on this game build";
+
+    /// A vehicle the player owns, spawned but not yet found and registered to them.
+    struct OwnedDelivery {
         model_hash: u64,
         pos: [f32; 3],
         label: String,
-        deadline_ms: i32,
+        vehicle: StagedVehicle,
     }
 
     /// Part slots logged once a work vehicle settles; all empty would mean it has no body.
@@ -105,7 +113,7 @@ mod win_entry {
         spec: crate::venues::JobVehicleSpec,
         staged_pos: [f32; 3],
         spawn_queued: bool,
-        vehicle: crate::staging::StagedVehicle,
+        vehicle: StagedVehicle,
         arrived_prompt_sent: bool,
         pending_route: Option<(crate::jobs::Point, String)>,
     }
@@ -127,9 +135,14 @@ mod win_entry {
         arbiter: InputArbiter,
         glass: PhoneGlassRenderer,
         logged_first_tick: bool,
-        pending_spawn: Option<PendingVehicleSpawn>,
-        pending_owned_reg: Option<PendingOwnedRegistration>,
+        pending_spawns: VecDeque<PendingVehicleSpawn>,
+        owned_deliveries: Vec<OwnedDelivery>,
         venue_stage: Option<VenuePickupStage>,
+        /// The boarded work vehicle and its model, kept from despawning until the shift ends.
+        work_vehicle: Option<(EntityHandle, u64)>,
+        /// Work vehicles to hand back to the game on the next visit with a script handler.
+        pending_releases: Vec<(EntityHandle, u64)>,
+        mission_active: bool,
         active_venue_name: String,
         active_mission_blip: Option<i32>,
         pending_mission_blip: Option<PendingMissionBlip>,
@@ -145,6 +158,7 @@ mod win_entry {
         bank: Option<LiveBank>,
         notifier: Option<LiveNotifier>,
         spawner: Option<LiveVehicleSpawner>,
+        story: Option<LiveStory>,
         native_phone: Option<&'static SharedNativePhone>,
         logger: ModLogger,
         state: Mutex<LiveState>,
@@ -169,18 +183,6 @@ mod win_entry {
         }
     }
 
-    /// Whether `vehicle` still resolves to a live entity of `model_hash`. `GET_ENTITY_MODEL`
-    /// answers 0 for a stale handle, unlike `SET_TAXI_LIGHTS`, which dereferences it unchecked.
-    fn is_live_vehicle(
-        ctx: GameContext,
-        registry: &NativeRegistry,
-        vehicle: EntityHandle,
-        model_hash: u64,
-    ) -> bool {
-        ctx.call(registry, hashes::GET_ENTITY_MODEL, &[NativeValue::Handle(vehicle)])
-            == Ok(NativeValue::U64(model_hash))
-    }
-
     /// Lists the part fitted in each of [`BODY_SLOTS`], for diagnosing body-less vehicles.
     fn describe_body_parts(ctx: GameContext, registry: &NativeRegistry, vehicle: EntityHandle) -> String {
         BODY_SLOTS
@@ -200,34 +202,12 @@ mod win_entry {
             .join(" ")
     }
 
-    fn closest_vehicle(
-        ctx: GameContext,
-        registry: &NativeRegistry,
-        pos: [f32; 3],
-        radius_m: f32,
-        model_hash: u64,
-    ) -> Option<EntityHandle> {
-        match ctx.call(
-            registry,
-            hashes::GET_CLOSEST_VEHICLE,
-            &[
-                NativeValue::Vec3(pos),
-                NativeValue::Float(radius_m),
-                NativeValue::U64(model_hash),
-                NativeValue::Int(70),
-            ],
-        ) {
-            Ok(NativeValue::Handle(veh)) if veh.is_valid() => Some(veh),
-            _ => None,
-        }
-    }
-
     fn format_dollars(amount: u64) -> String {
         let s = amount.to_string();
         let mut out = String::with_capacity(s.len() + s.len() / 3);
         for (i, ch) in s.chars().enumerate() {
             let rem = s.len() - i;
-            if i > 0 && rem % 3 == 0 {
+            if i > 0 && rem.is_multiple_of(3) {
                 out.push(',');
             }
             out.push(ch);
@@ -249,9 +229,14 @@ mod win_entry {
         }
     }
 
-    fn flush_pending_mission_blips(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState) {
+    fn flush_pending_script_work(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState) {
         if !ctx.has_script_handler() {
             return;
+        }
+        for (vehicle, model_hash) in std::mem::take(&mut st.pending_releases) {
+            if is_live_vehicle(ctx, &rt.registry, vehicle, model_hash) {
+                release_vehicle(ctx, &rt.registry, vehicle);
+            }
         }
         if !st.pending_remove_blips.is_empty() {
             let to_remove = std::mem::take(&mut st.pending_remove_blips);
@@ -303,7 +288,7 @@ mod win_entry {
             is_vehicle: is_vehicle_icon,
             color: gps::COLOR_OBJECTIVE,
         });
-        flush_pending_mission_blips(ctx, rt, st);
+        flush_pending_script_work(ctx, rt, st);
         st.active_objective_label = label.to_string();
         rt.logger.info(&format!(
             "mission route set: [{card_title}] '{label}' -> ({:.1},{:.1},{:.1}) gps_ok={} blip={:?} deferred={}",
@@ -321,6 +306,118 @@ mod win_entry {
                 n.post_mobile_card(card_title, label, 5.5);
             }
         }
+    }
+
+    /// Drops the shift's work vehicle: cancels its spawn, or hands it back to the game.
+    fn retire_work_vehicle(st: &mut LiveState) {
+        st.pending_spawns.retain(|req| !req.for_stage);
+        if let Some(vs) = st.venue_stage.take() {
+            let staged = vs.vehicle.handle().map(|veh| (veh, vs.spec.model_hash));
+            st.pending_releases.extend(staged);
+        }
+        let boarded = st.work_vehicle.take();
+        st.pending_releases.extend(boarded);
+    }
+
+    fn post_note(rt: &LiveRuntime, msg: &str) {
+        rt.logger.info(msg);
+        if let Some(n) = rt.notifier {
+            unsafe { n.post_mobile_card("WageSlave", msg, 5.0) };
+        }
+    }
+
+    /// Buys `offer` into the garage and has it delivered to `pos`.
+    #[allow(clippy::too_many_arguments)]
+    fn buy_vehicle(
+        rt: &LiveRuntime,
+        st: &mut LiveState,
+        offer: crate::showrooms::VehicleOffer,
+        mission_active: bool,
+        save_id: SaveIdentity,
+        pos: [f32; 3],
+        heading: f32,
+        now_ms: i32,
+    ) {
+        if rt.spawner.is_none() {
+            post_note(rt, NO_DELIVERY);
+            return;
+        }
+        let Some(balance) = rt.bank.and_then(|b| unsafe { b.read_bank_balance() }) else {
+            post_note(rt, &refusal_message(None));
+            return;
+        };
+        let ms = &mut st.mod_state;
+        let bought = ms.garage.purchase(
+            &mut ms.journal,
+            save_id,
+            offer,
+            balance,
+            mission_active,
+            |price| rt.bank.and_then(|b| unsafe { b.apply_bank_delta(-(price as i64)) }),
+        );
+        match bought {
+            Ok(stored) => {
+                let _ = ms.garage.save(&st.store, save_id, save_id);
+                post_note(rt, &format!("Bought {} for ${}", stored.display_name, offer.price));
+                queue_owned_delivery(st, &stored, pos, heading, now_ms);
+            }
+            Err(err) => {
+                let reason = match &err {
+                    crate::garage::GarageError::Money(money) => Some(money),
+                    _ => None,
+                };
+                post_note(rt, &refusal_message(reason));
+            }
+        }
+    }
+
+    fn queue_owned_delivery(
+        st: &mut LiveState,
+        stored: &crate::garage::StoredVehicle,
+        pos: [f32; 3],
+        heading: f32,
+        now_ms: i32,
+    ) {
+        st.pending_spawns.push_back(PendingVehicleSpawn {
+            model_hash: stored.model_hash,
+            pos,
+            heading,
+            label: stored.display_name.clone(),
+            deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
+            for_stage: false,
+            preset_hash: None,
+        });
+    }
+
+    /// Takes the next spawn request, leaving those whose model is still being looked for: two new
+    /// vehicles of one model could not be told apart.
+    fn next_spawn(st: &mut LiveState) -> Option<PendingVehicleSpawn> {
+        let staged = st.venue_stage.as_ref().filter(|vs| vs.vehicle.is_searching());
+        let next = st.pending_spawns.iter().position(|req| {
+            staged.is_none_or(|vs| vs.spec.model_hash != req.model_hash)
+                && st.owned_deliveries.iter().all(|d| d.model_hash != req.model_hash)
+        })?;
+        st.pending_spawns.remove(next)
+    }
+
+    /// Finds delivered vehicles and registers them to the player.
+    fn register_owned_deliveries(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, now_ms: i32) {
+        st.owned_deliveries.retain_mut(|delivery| {
+            if delivery.vehicle.gave_up(now_ms) {
+                post_note(rt, &format!("{} went missing. It is still in your garage", delivery.label));
+                return false;
+            }
+            let found = vehicles_near(ctx, &rt.registry, delivery.pos, delivery.model_hash)
+                .into_iter()
+                .find(|&veh| delivery.vehicle.found(veh, now_ms));
+            let Some(veh) = found else {
+                return true;
+            };
+            let ok = register_owned_vehicle(ctx, &rt.registry, veh);
+            rt.logger.info(&format!("registered {} (owned+not_stolen+tracked={ok})", delivery.label));
+            post_note(rt, &format!("{} delivered nearby", delivery.label));
+            false
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -367,10 +464,11 @@ mod win_entry {
                         .and_then(|b| unsafe { b.apply_bank_delta(payout as i64) })
                         .is_some();
                     let sender = buckme_sender_for(job, &st.active_venue_name);
-                    let popup_body = format!(
-                        "{sender} sent you ${} via BuckMe{level_note}",
-                        format_dollars(payout)
-                    );
+                    let popup_body = if credited {
+                        format!("{sender} sent you ${} via BuckMe{level_note}", format_dollars(payout))
+                    } else {
+                        format!("{sender} could not send your ${} via BuckMe{level_note}", format_dollars(payout))
+                    };
                     rt.logger.info(&format!(
                         "job payout: job={job:?} amount=${payout} on_time={on_time} credited={credited} msg='{popup_body}'"
                     ));
@@ -382,7 +480,7 @@ mod win_entry {
                 crate::shift::JobAction::CleanupShiftEntities => {
                     clear_mission_nav(ctx, &rt.registry, st);
                     st.active_objective_label.clear();
-                    st.venue_stage = None;
+                    retire_work_vehicle(st);
                 }
                 _ => {}
             }
@@ -431,6 +529,11 @@ mod win_entry {
             _ => 0,
         };
         let now_secs = (now_ms.max(0) / 1000) as u32;
+        let mission_active = rt.story.is_some_and(|s| s.mission_active());
+        if mission_active != st.mission_active {
+            st.mission_active = mission_active;
+            rt.logger.info(&format!("mission flag is now {mission_active}"));
+        }
 
         if !st.logged_first_tick && in_world {
             st.logged_first_tick = true;
@@ -454,7 +557,7 @@ mod win_entry {
 
         // Flush any deferred mission blip placement/removal on the first script-handler tick.
         if in_world && is_playing {
-            flush_pending_mission_blips(ctx, rt, &mut st);
+            flush_pending_script_work(ctx, rt, &mut st);
         }
 
         // Deliver delayed BuckMe payout popup (replicates GTA VI's post-dropoff text notification).
@@ -482,13 +585,24 @@ mod win_entry {
                     .map(|s| s.event(crate::shift::JobEvent::PlayerDied))
                     .unwrap_or_default();
                 dispatch_shift_actions(ctx, rt, &mut st, acts, now_ms, save_id);
+            } else if mission_active
+                && st.mod_state.active_shift.as_ref().is_some_and(|s| s.stage != crate::shift::ShiftStage::Ended)
+            {
+                let acts = st
+                    .mod_state
+                    .active_shift
+                    .as_mut()
+                    .map(|s| s.event(crate::shift::JobEvent::MissionEntered))
+                    .unwrap_or_default();
+                dispatch_shift_actions(ctx, rt, &mut st, acts, now_ms, save_id);
+                post_note(rt, "Shift ended: a mission started");
             } else if is_playing && !is_dead {
                 if st.venue_stage.is_some() {
                     let mut boarded_stage: Option<VenuePickupStage> = None;
                     let mut queue_venue_spawn: Option<PendingVehicleSpawn> = None;
                     let mut arrived_toast: Option<String> = None;
                     let mut snapped_veh_pos: Option<[f32; 3]> = None;
-                    let stage_spawn_pending = st.pending_spawn.as_ref().is_some_and(|r| r.for_stage);
+                    let stage_spawn_pending = st.pending_spawns.iter().any(|r| r.for_stage);
                     if let Some(ref mut vs) = st.venue_stage {
                         let dx = player_pos[0] - vs.staged_pos[0];
                         let dy = player_pos[1] - vs.staged_pos[1];
@@ -524,7 +638,6 @@ mod win_entry {
                                 label: vs.spec.display_name.to_string(),
                                 deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
                                 for_stage: true,
-                                register_owned: false,
                                 preset_hash: vs.spec.preset_hash,
                             });
                             rt.logger.info(&format!(
@@ -549,45 +662,34 @@ mod win_entry {
                                 "{} at {} was never spawned",
                                 vs.spec.display_name, vs.venue.name
                             ));
+                            post_note(rt, &format!("Your {0} is missing. Any other {0} will do", vs.spec.display_name));
                         }
                         if vs.vehicle.gave_up(now_ms) {
                             rt.logger.warn(&format!(
                                 "{} was queued at {} but was not found within {:.0}m of ({:.1},{:.1},{:.1})",
                                 vs.spec.display_name,
                                 vs.venue.name,
-                                crate::staging::FIND_RADIUS_M,
+                                larp_native::staging::FIND_RADIUS_M,
                                 vs.staged_pos[0],
                                 vs.staged_pos[1],
                                 vs.staged_pos[2]
                             ));
+                            post_note(rt, &format!("Your {0} is missing. Any other {0} will do", vs.spec.display_name));
                         }
 
                         if vs.vehicle.is_searching() && ctx.has_script_handler() {
-                            if let Some(veh) = closest_vehicle(
-                                ctx,
-                                &rt.registry,
-                                vs.staged_pos,
-                                crate::staging::FIND_RADIUS_M,
-                                vs.spec.model_hash,
-                            ) {
-                                if vs.vehicle.found(veh, now_ms) {
-                                    let _ = ctx.call(
-                                        &rt.registry,
-                                        hashes::SET_ENTITY_AS_MISSION_ENTITY,
-                                        &[
-                                            NativeValue::Handle(veh),
-                                            NativeValue::Bool(true),
-                                            NativeValue::Bool(true),
-                                        ],
-                                    );
-                                    if let Ok(NativeValue::Vec3(vpos)) = ctx.call(
-                                        &rt.registry,
-                                        hashes::GET_ENTITY_COORDS,
-                                        &[NativeValue::Handle(veh), NativeValue::Bool(true)],
-                                    ) {
-                                        vs.staged_pos = vpos;
-                                        snapped_veh_pos = Some(vpos);
-                                    }
+                            let found = vehicles_near(ctx, &rt.registry, vs.staged_pos, vs.spec.model_hash)
+                                .into_iter()
+                                .find(|&veh| vs.vehicle.found(veh, now_ms));
+                            if let Some(veh) = found {
+                                keep_vehicle(ctx, &rt.registry, veh);
+                                if let Ok(NativeValue::Vec3(vpos)) = ctx.call(
+                                    &rt.registry,
+                                    hashes::GET_ENTITY_COORDS,
+                                    &[NativeValue::Handle(veh), NativeValue::Bool(true)],
+                                ) {
+                                    vs.staged_pos = vpos;
+                                    snapped_veh_pos = Some(vpos);
                                 }
                             }
                         }
@@ -610,11 +712,12 @@ mod win_entry {
                                         &[NativeValue::Handle(veh), NativeValue::Bool(true)],
                                     );
                                 }
-                            } else if vs.vehicle == crate::staging::StagedVehicle::Lost {
+                            } else if vs.vehicle == StagedVehicle::Lost {
                                 rt.logger.warn(&format!(
                                     "{} at {} disappeared before it was boarded",
                                     vs.spec.display_name, vs.venue.name
                                 ));
+                                post_note(rt, &format!("Your {0} is missing. Any other {0} will do", vs.spec.display_name));
                             }
                         }
 
@@ -655,7 +758,7 @@ mod win_entry {
                     }
 
                     if let Some(req) = queue_venue_spawn {
-                        st.pending_spawn = Some(req);
+                        st.pending_spawns.push_back(req);
                     }
                     if let Some(vpos) = snapped_veh_pos {
                         let _ = gps::start_mission_gps_route(
@@ -670,7 +773,7 @@ mod win_entry {
                             is_vehicle: true,
                             color: gps::COLOR_OBJECTIVE,
                         });
-                        flush_pending_mission_blips(ctx, rt, &mut st);
+                        flush_pending_script_work(ctx, rt, &mut st);
                     }
                     if let Some(toast) = arrived_toast {
                         if let Some(n) = rt.notifier {
@@ -678,6 +781,7 @@ mod win_entry {
                         }
                     }
                     if let Some(vs) = boarded_stage {
+                        st.work_vehicle = vs.vehicle.handle().map(|veh| (veh, vs.spec.model_hash));
                         let job_kind = st.mod_state.active_shift.as_ref().map(|s| s.job);
                         // For venue-originated pickup jobs (Pizza/Truck/CarDelivery), boarding at
                         // the restaurant/depot/workshop starts the delivery leg directly.
@@ -743,15 +847,9 @@ mod win_entry {
         st.was_dead = is_dead;
 
         // Drive pending vehicle spawns via GTA VI's verified vehicle_create queue.
-        if let (Some(spawner), Some(req)) = (rt.spawner, st.pending_spawn.take()) {
+        if let (Some(spawner), Some(req)) = (rt.spawner, next_spawn(&mut st)) {
             // Seen before submitting, so it cannot be the vehicle this request creates.
-            let already_there = closest_vehicle(
-                ctx,
-                &rt.registry,
-                req.pos,
-                crate::staging::FIND_RADIUS_M,
-                req.model_hash,
-            );
+            let already_there = vehicles_near(ctx, &rt.registry, req.pos, req.model_hash);
             match unsafe { spawner.try_spawn(ctx, &rt.registry, req.model_hash, req.pos, req.heading, req.preset_hash) } {
                 SpawnSubmitResult::Queued(id) => {
                     rt.logger.info(&format!(
@@ -763,64 +861,33 @@ mod win_entry {
                         if let Some(vs) = st.venue_stage.as_mut() {
                             vs.vehicle.spawned(now_ms, already_there);
                         }
-                    }
-                    if req.register_owned {
-                        st.pending_owned_reg = Some(PendingOwnedRegistration {
+                    } else {
+                        let mut vehicle = StagedVehicle::default();
+                        vehicle.spawned(now_ms, already_there);
+                        st.owned_deliveries.push(OwnedDelivery {
                             model_hash: req.model_hash,
                             pos: req.pos,
-                            label: req.label.clone(),
-                            deadline_ms: now_ms.saturating_add(10_000),
+                            label: req.label,
+                            vehicle,
                         });
-                    }
-                    if !req.for_stage {
-                        let msg = format!("Delivered & registered {} nearby!", req.label);
-                        if let Some(n) = rt.notifier {
-                            unsafe { n.post_mobile_card("WageSlave", &msg, 5.0) };
-                        }
                     }
                 }
                 SpawnSubmitResult::StreamingModel | SpawnSubmitResult::QueueBusy
                     if now_ms < req.deadline_ms =>
                 {
-                    st.pending_spawn = Some(req);
+                    st.pending_spawns.push_back(req);
                 }
                 other => {
                     rt.logger.warn(&format!("spawn {} failed: {other:?}", req.label));
+                    if !req.for_stage {
+                        post_note(rt, &format!("{} could not be delivered. It is still in your garage", req.label));
+                    }
                 }
             }
         }
 
-        // Register any newly purchased/garage-retrieved vehicle once it materializes.
         if in_world && is_playing {
-            if let Some(reg) = st.pending_owned_reg.take() {
-                let mut registered = false;
-                if let Ok(NativeValue::Handle(veh)) = ctx.call(
-                    &rt.registry,
-                    hashes::GET_CLOSEST_VEHICLE,
-                    &[
-                        NativeValue::Vec3(reg.pos),
-                        NativeValue::Float(25.0),
-                        NativeValue::U64(reg.model_hash),
-                        NativeValue::Int(70),
-                    ],
-                ) {
-                    if veh.is_valid() {
-                        let ok = larp_native::spawn::register_owned_vehicle(
-                            ctx,
-                            &rt.registry,
-                            veh,
-                        );
-                        rt.logger.info(&format!(
-                            "registered {} (owned+not_stolen+tracked={})",
-                            reg.label, ok
-                        ));
-                        registered = true;
-                    }
-                }
-                if !registered && now_ms < reg.deadline_ms {
-                    st.pending_owned_reg = Some(reg);
-                }
-            }
+            register_owned_deliveries(ctx, rt, &mut st, now_ms);
         }
 
         if let Some(hub) = ctx.hub() {
@@ -843,7 +910,10 @@ mod win_entry {
                 np.set_app_open(ModNamespace::CareerGarage, false);
             } else if np.poll_launch(ModNamespace::CareerGarage) {
                 let LiveState { mod_state, arbiter, glass, .. } = &mut *st;
-                if mod_state.menu.open_native(arbiter) {
+                if mission_active {
+                    np.set_app_open(ModNamespace::CareerGarage, false);
+                    post_note(rt, &refusal_message(Some(&MoneyError::MissionActive)));
+                } else if mod_state.menu.open_native(arbiter) {
                     np.set_app_open(ModNamespace::CareerGarage, true);
                     glass.begin_splash();
                     just_launched = true;
@@ -864,7 +934,7 @@ mod win_entry {
             } = &mut *st;
             mod_state
                 .menu
-                .handle(&mut input, arbiter, &mut mod_state.progress, !is_playing || is_dead)
+                .handle(&mut input, arbiter, &mut mod_state.progress, !is_playing || is_dead || mission_active)
         };
         if let Some(np) = rt.native_phone {
             np.set_app_open(ModNamespace::CareerGarage, st.mod_state.menu.open);
@@ -878,25 +948,18 @@ mod win_entry {
             player_pos[1] + 5.0 * heading.to_radians().cos(),
             player_pos[2] + 0.5,
         ];
-        let post_note = |msg: &str| {
-            rt.logger.info(msg);
-            if let Some(n) = rt.notifier {
-                unsafe { n.post_mobile_card("WageSlave", msg, 5.0) };
-            }
-        };
-        let bank_ref = rt.bank;
         match action {
             menu::MenuAction::StartJob(job) => {
                 clear_mission_nav(ctx, &rt.registry, &mut st);
                 st.pending_buckme_popup = None;
-                st.pending_spawn = None;
+                retire_work_vehicle(&mut st);
                 let venue = crate::venues::nearest_venue(job, player_pos);
                 let spec = crate::venues::vehicle_spec_for(job);
                 let saved_appearance = crate::shift::SavedCharacterAppearance {
                     character_id: 0,
                     outfit_snapshot: "free_roam".into(),
                 };
-                match crate::shift::Shift::start_near(job, saved_appearance, now_secs, false, player_pos) {
+                match crate::shift::Shift::start_near(job, saved_appearance, now_secs, mission_active, player_pos) {
                     Ok((shift, actions)) => {
                         let first_route = actions.into_iter().find_map(|a| match a {
                             crate::shift::JobAction::SetRoute { target, label } => Some((target, label)),
@@ -909,7 +972,7 @@ mod win_entry {
                             spec,
                             staged_pos: [venue.pos.x, venue.pos.y, venue.pos.z],
                             spawn_queued: false,
-                            vehicle: crate::staging::StagedVehicle::default(),
+                            vehicle: StagedVehicle::default(),
                             arrived_prompt_sent: false,
                             pending_route: first_route,
                         });
@@ -920,113 +983,42 @@ mod win_entry {
                         apply_mission_route(ctx, rt, &mut st, venue.pos, true, venue.name, &label);
                     }
                     Err(err) => {
-                        post_note(&format!("Could not start {} shift: {err:?}", job.title()));
+                        post_note(rt, &format!("Could not start {} shift: {err:?}", job.title()));
                     }
                 }
             }
             menu::MenuAction::EndShift => {
                 clear_mission_nav(ctx, &rt.registry, &mut st);
                 st.mod_state.active_shift = None;
-                st.venue_stage = None;
+                retire_work_vehicle(&mut st);
                 st.active_venue_name.clear();
                 st.active_objective_label.clear();
                 st.pending_buckme_popup = None;
-                post_note("Shift ended; route cleared");
+                post_note(rt, "Shift ended; route cleared");
             }
             menu::MenuAction::BuyShowroomCar(idx) => {
                 let stock = crate::showrooms::Showroom::stock(
                     crate::showrooms::ShowroomId::ViceCityCasinoLot,
-                    crate::showrooms::RealDate { year: 2026, month: 12, day: 21 },
+                    crate::showrooms::RealDate::today(),
                 );
                 if let Some(&offer) = stock.get(idx) {
-                    let bal = bank_ref
-                        .and_then(|b| unsafe { b.read_bank_balance() })
-                        .unwrap_or(0);
-                    let buy_res = {
-                        let ms = &mut st.mod_state;
-                        ms.garage.purchase(
-                            &mut ms.journal,
-                            save_id,
-                            offer,
-                            bal,
-                            false,
-                            |amt| bank_ref.and_then(|b| unsafe { b.apply_bank_delta(-(amt as i64)) }),
-                        )
-                    };
-                    match buy_res {
-                        Ok(stored) => {
-                            let _ = st.mod_state.garage.save(&st.store, save_id, save_id);
-                            st.pending_spawn = Some(PendingVehicleSpawn {
-                                model_hash: stored.model_hash,
-                                pos: spawn_pos,
-                                heading,
-                                label: stored.display_name.clone(),
-                                deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
-                                for_stage: false,
-                                register_owned: true,
-                                preset_hash: None,
-                            });
-                            post_note(&format!("Bought {} for ${}", stored.display_name, offer.price));
-                        }
-                        Err(_) => {
-                            post_note(&format!("Need ${} in BuckMe Bank (have ${bal})", offer.price));
-                        }
-                    }
+                    buy_vehicle(rt, &mut st, offer, mission_active, save_id, spawn_pos, heading, now_ms);
                 }
             }
             menu::MenuAction::BuyWaterOrAir(idx) => {
                 if let Some(&offer) = crate::showrooms::WATER_AND_AIR_CATALOG.get(idx) {
-                    let bal = bank_ref
-                        .and_then(|b| unsafe { b.read_bank_balance() })
-                        .unwrap_or(0);
-                    let buy_res = {
-                        let ms = &mut st.mod_state;
-                        ms.garage.purchase(
-                            &mut ms.journal,
-                            save_id,
-                            offer,
-                            bal,
-                            false,
-                            |amt| bank_ref.and_then(|b| unsafe { b.apply_bank_delta(-(amt as i64)) }),
-                        )
-                    };
-                    match buy_res {
-                        Ok(stored) => {
-                            let _ = st.mod_state.garage.save(&st.store, save_id, save_id);
-                            st.pending_spawn = Some(PendingVehicleSpawn {
-                                model_hash: stored.model_hash,
-                                pos: spawn_pos,
-                                heading,
-                                label: stored.display_name.clone(),
-                                deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
-                                for_stage: false,
-                                register_owned: true,
-                                preset_hash: None,
-                            });
-                            post_note(&format!("Bought {} for ${}", stored.display_name, offer.price));
-                        }
-                        Err(_) => {
-                            post_note(&format!("Need ${} in BuckMe Bank (have ${bal})", offer.price));
-                        }
-                    }
+                    buy_vehicle(rt, &mut st, offer, mission_active, save_id, spawn_pos, heading, now_ms);
                 }
             }
             menu::MenuAction::RetrieveGarageVehicle(idx) => {
                 let vehicles = st.mod_state.garage.vehicles();
-                if let Some(v) = vehicles.get(idx % vehicles.len().max(1)).cloned() {
-                    st.pending_spawn = Some(PendingVehicleSpawn {
-                        model_hash: v.model_hash,
-                        pos: spawn_pos,
-                        heading,
-                        label: v.display_name.clone(),
-                        deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
-                        for_stage: false,
-                        register_owned: true,
-                        preset_hash: None,
-                    });
-                    post_note(&format!("Retrieving {} from garage...", v.display_name));
+                if rt.spawner.is_none() {
+                    post_note(rt, NO_DELIVERY);
+                } else if let Some(v) = vehicles.get(idx % vehicles.len().max(1)).cloned() {
+                    queue_owned_delivery(&mut st, &v, spawn_pos, heading, now_ms);
+                    post_note(rt, &format!("Retrieving {} from garage...", v.display_name));
                 } else {
-                    post_note("Garage is empty - buy a vehicle first");
+                    post_note(rt, "Garage is empty - buy a vehicle first");
                 }
             }
             menu::MenuAction::ToggleJobPanel(_) | menu::MenuAction::SetMultiplier(_) => {
@@ -1100,6 +1092,7 @@ mod win_entry {
         let bank = LiveBank::bind(&image);
         let notifier = LiveNotifier::bind(&image);
         let spawner = LiveVehicleSpawner::bind(&image);
+        let story = LiveStory::bind(&image);
         let Ok(tick) = TickRegistration::install(&image, on_live_tick) else {
             logger.warn("script_tick install/chain refused; remaining inactive");
             return;
@@ -1114,11 +1107,12 @@ mod win_entry {
             Some(np)
         });
         logger.info(&format!(
-            "WageSlave app registered on shared tick hub slot {} (bank_ok={} notify_ok={} spawner_ok={} native_phone=[{}])",
+            "WageSlave app registered on shared tick hub slot {} (bank_ok={} notify_ok={} spawner_ok={} story_ok={} native_phone=[{}])",
             tick.slot(),
             bank.is_some(),
             notifier.is_some(),
             spawner.is_some(),
+            story.is_some(),
             native_phone.map(|p| p.status_summary()).unwrap_or_else(|| "none".into())
         ));
         let store_root = std::env::var_os("LOCALAPPDATA")
@@ -1140,6 +1134,7 @@ mod win_entry {
             bank,
             notifier,
             spawner,
+            story,
             native_phone,
             logger,
             state: Mutex::new(LiveState {
@@ -1148,9 +1143,12 @@ mod win_entry {
                 arbiter: InputArbiter::new(),
                 glass: PhoneGlassRenderer::new(),
                 logged_first_tick: false,
-                pending_spawn: None,
-                pending_owned_reg: None,
+                pending_spawns: VecDeque::new(),
+                owned_deliveries: Vec::new(),
                 venue_stage: None,
+                work_vehicle: None,
+                pending_releases: Vec::new(),
+                mission_active: false,
                 active_venue_name: String::new(),
                 active_mission_blip: None,
                 pending_mission_blip: None,

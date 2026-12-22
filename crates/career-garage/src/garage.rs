@@ -72,6 +72,7 @@ impl Garage {
             .map_err(GarageError::Money)?;
 
         let Some(after) = execute_debit(offer.price) else {
+            journal.abort(tx.tx_id);
             return Err(GarageError::BankRefused);
         };
         let decision = journal
@@ -147,6 +148,7 @@ impl Garage {
             .map_err(GarageError::Money)?;
 
         let Some(after) = execute_credit(refund) else {
+            journal.abort(tx.tx_id);
             return Err(GarageError::BankRefused);
         };
         let decision = journal

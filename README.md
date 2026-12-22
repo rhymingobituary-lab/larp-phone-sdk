@@ -15,12 +15,16 @@ No floating 2D windows. No VISE or VIper runtime required. Zero external Cargo d
 
 ---
 
-## Downloads (Release `v0.1.0`)
+## Getting the DLLs
 
-Two separate zips are attached to the [Releases](../../releases) page:
+There is no packaged release yet. Build them from source with the Rust toolchain for `x86_64-pc-windows-msvc`:
 
-1. **[`leonida-phone-mods-v0.1.0.zip`](../../releases/latest)** — **For players:** 6 independently removable standalone DLLs ready to drop straight into `Larp/mods/` (including the optional `H4x0rsRus` terminal sandbox app).
-2. **[`larp-phone-sdk-v0.1.0.zip`](../../releases/latest)** — **For mod authors:** drop-in `larp_phone_host.dll`, single-header C99/C++17 `larp_phone.h` (no `.lib` needed), zero-dependency Rust client crate (`larp-phone-sdk`), working C example, and SDK docs.
+```text
+cargo build --release --target x86_64-pc-windows-msvc
+```
+
+- **For players:** 6 independently removable DLLs for `Larp/mods/`, including the optional `H4x0rsRus` terminal sandbox app.
+- **For mod authors:** `larp_phone_host.dll`, plus the header, Rust client crate, C example and docs in [`sdk/`](sdk).
 
 ---
 
@@ -30,16 +34,16 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 | DLL | In-Phone App | Summary | Inspired By |
 | --- | --- | --- | --- |
-| `larp_career_garage.dll` | **WageSlave** | 5 jobs (Taxi, Pizza, Mail, Truck, Car Delivery), 3 showrooms with daily stock rotation, boats/aircraft, garage | [Dispatch Life](https://github.com/HUKZSH/Dispatch-Life) by **HUKZSH** |
-| `larp_rent_businesses.dll` | **BuckMe Foreclosures** | 520 properties across 13 districts, daily BuckMe passive rent, 3-page app (`Mine`/`Here`/`For Sale`), map pins, gang takeovers | [Rent Mod](https://github.com/extralifemike/gta6-rent-mod) by **extralifemike** |
-| `larp_homes.dll` | **Sinkhole Realty** | 13 homes, 20 garages (22 bays), QuickWarp, 420-item decor catalog, companion pets & yard farm animals | [Homestead](https://git.gtahub.st/seven/homestead) by **svnvs / seven** |
+| `larp_career_garage.dll` | **WageSlave** | 5 jobs (Taxi, Pizza, Mail, Truck, Car Delivery), a showroom with new stock every day, boats/aircraft, garage | [Dispatch Life](https://github.com/HUKZSH/Dispatch-Life) by **HUKZSH** |
+| `larp_rent_businesses.dll` | **BuckMe Foreclosures** | 520 properties across 13 districts, daily BuckMe passive rent, 3-page app (`Mine`/`Here`/`For Sale`) | [Rent Mod](https://github.com/extralifemike/gta6-rent-mod) by **extralifemike** |
+| `larp_homes.dll` | **Sinkhole Realty** | 13 homes, 20 garages (22 bays), QuickWarp; the decor catalog and pets pages are previews that place nothing in the world yet | [Homestead](https://git.gtahub.st/seven/homestead) by **svnvs / seven** |
 | `larp_walkin_dealers.dll` | **Leonida Super Autos** | 44 binary-verified vehicles, 6 Leonida showrooms (walk-in stand scan + catalog), BuckMe payment, local vehicle spawning | [ViceDealerships](https://gta6-mods.fr/en/vicedealerships-buy-cars-at-dealerships-in-world-story-save/) |
-| `larp_police_response.dll` | *(Automatic)* | Configurable free-roam gang police dispatch delay (default 360s) with 4-site dispatch hooks & 15-min scene investigators | [Police Response Time](https://github.com/viper-mods/mod-police-response-time) by **viper-mods** (GPL-3.0+) |
+| `larp_police_response.dll` | *(Automatic)* | Holds police back (360s by default) when a free-roam crime starts among known gang members; never during missions or from 4 wanted stars up | [Police Response Time](https://github.com/viper-mods/mod-police-response-time) by **viper-mods** (GPL-3.0+) |
 | `larp_h4x0rsrus.dll` | **H4x0rsRus** *(Optional)* | Black-and-green `>_` terminal sandbox app: **Banks** (*"H4ck the banks!"* `+$10k/$50k/$100k/$1M` to BuckMe Bank only), **HAARP** (*"H4ck the planet!"* weather control), **Police** (*"H4ck the Police!"* clear / Never Wanted) | Original (`rhymingobituary-lab`) |
 
 ### Install
 1. Close GTA VI and back up your story saves first.
-2. Extract whichever `.dll` files you want from `leonida-phone-mods-v0.1.0.zip` into your LarpCity `Larp/mods/` folder.
+2. Copy whichever `.dll` files you want into your LarpCity `Larp/mods/` folder.
 3. Launch GTA VI normally, pull up the smartphone, and scroll down past **Settings** to access Page 2 icons.
 
 ### Controls (Integrated Native Phone Controls)
@@ -48,7 +52,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 - **Space / Enter / Gamepad A**: Select / launch app
 - **Ctrl / Backspace / Esc / Gamepad B**: Back to phone home grid (without putting the phone away)
 
-> **v0.1.0 Early Preview Note:** The native 3D phone rendering pipeline, multi-page icon injection, live BuckMe balance/transactions, map blips, vehicle spawning, and `larp-phone-sdk` ABI v1 are live and verified in-game on GTA VI `1.0.2.1`. Deeper gameplay loops inside the 4 showcase apps (such as full live job dispatch missions and physical furniture prop spawning) are early preview and actively evolving.
+> **Early Preview Note:** The native 3D phone rendering pipeline, multi-page icon injection, live BuckMe balance/transactions, map blips, vehicle spawning, and `larp-phone-sdk` ABI v1 are live and verified in-game on GTA VI `1.0.2.1`. The gameplay inside the showcase apps is an early preview: jobs, rent, deliveries and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
 ---
 

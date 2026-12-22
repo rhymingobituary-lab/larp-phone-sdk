@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use larp_native::hook::{HookError, OwnedTickHub};
+use larp_native::hook::{FrameGate, HookError, OwnedTickHub};
 use larp_native::profile;
 use larp_native::tick::{
     GameContext, ScriptContextProof, TickRegistration, TickWatchdog, WatchdogConfig,
@@ -187,4 +187,62 @@ fn hub_rejects_registration_beyond_capacity() {
     }
     let err = TickRegistration::attach_to_hub(&hub, callback_b).unwrap_err();
     assert_eq!(err, HookError::ChainFull);
+}
+
+#[test]
+fn many_script_visits_in_one_frame_run_the_mods_once() {
+    let gate = FrameGate::new();
+    let runs = (0..200).filter(|_| gate.admits(1_000, || true)).count();
+    assert_eq!(runs, 1);
+    assert!(gate.admits(1_001, || true), "the next frame runs again");
+    assert!(!gate.admits(1_001, || true));
+}
+
+#[test]
+fn a_frame_waits_for_a_visit_that_can_place_blips() {
+    let gate = FrameGate::new();
+    assert!(gate.admits(10, || true));
+    assert!(!gate.admits(11, || false), "a later visit this frame may have a script handler");
+    assert!(gate.admits(11, || true));
+    assert!(!gate.admits(11, || true));
+}
+
+#[test]
+fn mods_still_run_when_no_visit_has_a_script_handler() {
+    let gate = FrameGate::new();
+    assert!(gate.admits(10, || true));
+    assert!(!gate.admits(11, || false));
+    assert!(gate.admits(12, || false));
+}
+
+#[test]
+fn the_frame_counter_may_wrap() {
+    let gate = FrameGate::new();
+    assert!(gate.admits(u32::MAX, || true));
+    assert!(gate.admits(0, || true));
+    assert!(!gate.admits(0, || true));
+}
+
+#[test]
+fn a_visit_already_served_this_frame_still_runs_the_original() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn count(_: GameContext) {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+    let hub = OwnedTickHub::new(profile::RVA_SCRIPT_TICK);
+    let _reg = TickRegistration::attach_to_hub(&hub, count).unwrap();
+    let proof = ScriptContextProof {
+        script_thread_addr: 0x2000,
+        vm_state: 1,
+        frame_stack_valid: true,
+        tls_valid: true,
+    };
+    let mut originals = 0;
+    // An invalid visit must not use up the frame.
+    let invalid = ScriptContextProof { vm_state: 0, ..proof };
+    for p in [invalid, proof, proof, proof] {
+        hub.dispatch_visit_in_frame(p, 100, Some(7), |_| originals += 1);
+    }
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(originals, 4);
 }

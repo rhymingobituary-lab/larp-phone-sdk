@@ -29,3 +29,13 @@ fn three_showrooms_rotate_eight_unique_cars_stably_per_day_and_include_boats_air
     assert!(WATER_AND_AIR_CATALOG.iter().any(|v| v.domain == VehicleDomain::Helicopter));
     assert!(WATER_AND_AIR_CATALOG.iter().any(|v| v.domain == VehicleDomain::Plane));
 }
+
+#[test]
+fn real_dates_come_from_the_system_clock() {
+    use larp_career_garage::showrooms::RealDate;
+    let date = |y, m, d| RealDate { year: y, month: m, day: d };
+    assert_eq!(RealDate::from_unix_secs(0), date(1970, 1, 1));
+    assert_eq!(RealDate::from_unix_secs(951_782_400), date(2000, 2, 29));
+    assert_eq!(RealDate::from_unix_secs(1_798_761_599), date(2026, 12, 31));
+    assert_eq!(RealDate::from_unix_secs(1_798_761_600), date(2027, 1, 1));
+}

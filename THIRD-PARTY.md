@@ -5,7 +5,7 @@ This repository (`larp-phone-sdk` / `larp-sandbox-mods`) is authored with zero e
 ## 1. VISE — `letilav0` (MIT License)
 
 - Repository: https://github.com/letilav0/VISE (reviewed at commit `5f08670876891d680828b344b8e0f765ee5199f9`)
-- Credited for: GTA VI 1.0.2.1 RVA verification tables, `scrThread_interp` entry invariants, 32-byte aligned `Gta6NativeCallCtx` layout, BuckMe bank pipeline research, `XGameSave` provider/interface GUID details, `TxdStore` picture override mechanics, and `UiHomeScreenApp` (`home + 0x28` / `0x40` / `0x50` / `0x90`) research.
+- Credited for: GTA VI 1.0.2.1 RVA verification tables, `scrThread_interp` entry invariants, 32-byte aligned `Gta6NativeCallCtx` layout, BuckMe bank pipeline research, `XGameSave` provider/interface GUID details, `TxdStore` picture override mechanics, and `UiHomeScreenApp` (`home + 0x28` / `0x40` / `0x50` / `0x90`) research, and locating the mission flag through its setter.
 
 ```text
 MIT License
@@ -38,7 +38,7 @@ Notes inside VISE (`core/src/cash.cpp`) also credit:
 ## 2. Police Response Time — `viper-mods` / Prince Sora (GPL-3.0-or-later)
 
 - Repository: https://github.com/viper-mods/mod-police-response-time (reviewed at commit `1f15c5119f542a118284f552a8d34e4a28b06e81`)
-- Credited for: Original police response delay mod concept (requested by Prince Sora) and the 4 verified dispatch hook sites (`CanSpawnNow`, `SpawnNewResourcesForIncident`, `DT8_SpawnCruiserForExistingOrder`, `Incident_TriggerDispatch`).
+- Credited for: Original police response delay mod concept (requested by Prince Sora) and the 4 verified dispatch hook sites (`CanSpawnNow`, `SpawnNewResourcesForIncident`, `DT8_SpawnCruiserForExistingOrder`, `Incident_TriggerDispatch`), and the list of gang member ped models.
 - Licensing: `crates/police-response` (`larp_police_response.dll`) is kept as a strictly separate standalone crate and distributed under **GPL-3.0-or-later** (`crates/police-response/LICENSE`).
 
 ## 3. Original Community Mod Developers (Cleanroom Feature Inspirations)

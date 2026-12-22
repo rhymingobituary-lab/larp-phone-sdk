@@ -53,7 +53,7 @@ impl XGameSaveProbe {
         if runtime.is_null() {
             return None;
         }
-        let query_raw = unsafe { proc_fn(runtime, b"QueryApiImpl\0".as_ptr().cast::<c_char>()) };
+        let query_raw = unsafe { proc_fn(runtime, c"QueryApiImpl".as_ptr()) };
         if query_raw.is_null() {
             return None;
         }

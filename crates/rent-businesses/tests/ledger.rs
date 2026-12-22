@@ -52,3 +52,21 @@ fn buy_sell_and_per_story_slot_rollback_work_transactionally() {
     assert_eq!(refund, price / 2);
     assert!(!slot1_ledger.is_owned(prop_id));
 }
+
+#[test]
+fn a_refused_payment_does_not_block_the_next_one() {
+    let cat = Catalog::default_leonida();
+    let id = PropertyId(1);
+    let save = larp_native::save::SaveIdentity { slot: 1, generation: 1 };
+    let mut journal = MoneyJournal::new(ModNamespace::RentBusinesses);
+    let mut ledger = Ledger::new();
+
+    let refused = ledger.buy(&cat, &mut journal, save, id, 500_000, false, |_| None);
+    assert_eq!(refused, Err(LedgerError::BankRefused));
+    assert!(!ledger.is_owned(id));
+    assert!(ledger.buy(&cat, &mut journal, save, id, 500_000, false, |a| Some(500_000 - a)).is_ok());
+
+    assert_eq!(ledger.sell(&mut journal, save, id, 0, false, |_| None), Err(LedgerError::BankRefused));
+    assert!(ledger.is_owned(id));
+    assert!(ledger.sell(&mut journal, save, id, 0, false, Some).is_ok());
+}

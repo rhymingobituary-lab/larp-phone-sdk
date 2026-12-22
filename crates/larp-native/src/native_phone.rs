@@ -14,7 +14,7 @@
 //! `#[repr(C)]` C-ABI vtable (zero shared runtime DLL, zero cross-DLL allocator sharing).
 
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::hook::OwnedTickHub;
 use crate::ui::ModNamespace;
@@ -75,6 +75,16 @@ pub struct LarpPhoneSplashC {
 
 pub const fn app_id_for_handle(handle: u8) -> u32 {
     0x5641_0000 + handle as u32
+}
+
+/// Takes the next free custom app handle, or `None` once all [`MAX_PHONE_APPS`] are used. `next`
+/// must stop counting there: if it wrapped, new apps would take over the handles of older ones.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn allocate_custom_handle(next: &AtomicU8) -> Option<u8> {
+    next.try_update(Ordering::AcqRel, Ordering::Acquire, |handle| {
+        (usize::from(handle) <= MAX_PHONE_APPS).then(|| handle + 1)
+    })
+    .ok()
 }
 
 pub const fn label_hash_for_handle(handle: u8) -> u32 {
@@ -476,7 +486,7 @@ mod platform {
     };
     use std::ffi::CStr;
     use std::io::Write;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize};
     use std::sync::Mutex;
 
     #[link(name = "kernel32")]
@@ -2236,11 +2246,10 @@ mod platform {
 
         // Pre-allocate remaining free slots inside the fill window so live page turns never allocate.
         if landed == plan.visible_slots && plan.alloc_slots > allocated {
-            for i in allocated..plan.alloc_slots {
-                if !append_phone_tile(state, home, None, false, stock_count + i) {
-                    break;
-                }
-                allocated = i + 1;
+            while allocated < plan.alloc_slots
+                && append_phone_tile(state, home, None, false, stock_count + allocated)
+            {
+                allocated += 1;
             }
         }
         trace_log(&format!(
@@ -2934,11 +2943,13 @@ mod platform {
         let mut args = [0u64; 2];
         let mut record_ptr = 0u64;
         let mut result_ptr = 0u64;
-        if !state_ptr.is_null() && read_cell_args(cell, &mut args) {
-            if (args[0] as u32) == PHONE_EVENT_CHANNEL && args[1] != 0 {
-                record_ptr = args[1];
-                result_ptr = safe_read::<u64>(cell as u64 + 8).unwrap_or(0);
-            }
+        if !state_ptr.is_null()
+            && read_cell_args(cell, &mut args)
+            && (args[0] as u32) == PHONE_EVENT_CHANNEL
+            && args[1] != 0
+        {
+            record_ptr = args[1];
+            result_ptr = safe_read::<u64>(cell as u64 + 8).unwrap_or(0);
         }
 
         let tramp = TRAMP_PHONE_PEEK.load(Ordering::Acquire);
@@ -3010,14 +3021,14 @@ mod platform {
                 ));
             }
             let desired = state.desired_wallpaper_key.load(Ordering::Acquire);
-            if desired != 0 && desired != state.applied_wallpaper_key.load(Ordering::Acquire) {
-                if safe_write(home + PHONE_FIELD_WALLPAPER, desired)
-                    && state.notify_field_locked(home + PHONE_FIELD_WALLPAPER)
-                {
-                    state.applied_wallpaper_key.store(desired, Ordering::Release);
-                    if !state.logged_wallpaper_apply.swap(true, Ordering::AcqRel) {
-                        trace_log(&format!("wallpaper applied for app: key={desired:#018x}"));
-                    }
+            if desired != 0
+                && desired != state.applied_wallpaper_key.load(Ordering::Acquire)
+                && safe_write(home + PHONE_FIELD_WALLPAPER, desired)
+                && state.notify_field_locked(home + PHONE_FIELD_WALLPAPER)
+            {
+                state.applied_wallpaper_key.store(desired, Ordering::Release);
+                if !state.logged_wallpaper_apply.swap(true, Ordering::AcqRel) {
+                    trace_log(&format!("wallpaper applied for app: key={desired:#018x}"));
                 }
             }
         } else if state.home_hidden_for_app.swap(false, Ordering::AcqRel) {
@@ -3227,10 +3238,9 @@ mod platform {
         if trimmed.is_empty() {
             return 0;
         }
-        let handle = state.next_custom_handle.fetch_add(1, Ordering::AcqRel);
-        if handle == 0 || (handle as usize) > MAX_PHONE_APPS {
+        let Some(handle) = allocate_custom_handle(&state.next_custom_handle) else {
             return 0;
-        }
+        };
         let slot_idx = (handle - 1) as usize;
         let mut label_bytes = trimmed.as_bytes().to_vec();
         label_bytes.push(0);
@@ -3750,6 +3760,13 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_app_slots_stay_full_instead_of_reusing_handles() {
+        let next = AtomicU8::new(6);
+        let handles: Vec<u8> = (0..1_000).filter_map(|_| allocate_custom_handle(&next)).collect();
+        assert_eq!(handles, (6..=32).collect::<Vec<u8>>());
+    }
 
     #[test]
     fn page_plan_splits_four_apps_across_two_pages_with_fourteen_stock_tiles() {

@@ -18,8 +18,21 @@ pub enum RelationshipGroup {
     GangGellhornBikers,
     GangGrassrivers,
     GangAmbrosia,
+    /// Recognised by ped model rather than by territory.
+    GangByModel,
     Unknown,
 }
+
+/// Models of known gang members in GTA VI 1.0.2.1, from Police Response Time by viper-mods
+/// (GPL-3.0-or-later).
+pub const GANG_PED_MODELS: [u64; 6] = [
+    0xB71C_A950_F8EA_DFE5, // g_m_m_polillanegra_00
+    0x99AA_B817_C549_B47E,
+    0x724A_BB11_BF7F_968F, // g_m_m_cashcity_00
+    0xC678_1EFA_67D2_DAE7, // g_m_m_kingfishers_00
+    0xF409_F72C_EE49_EDE6, // g_m_m_finalchapter_00
+    0xBC9F_F63E_CE77_DB3C, // g_m_m_koltandassoc_00
+];
 
 impl RelationshipGroup {
     /// Returns `true` ONLY for explicitly identified gang relationship groups.
@@ -32,7 +45,16 @@ impl RelationshipGroup {
                 | Self::GangGellhornBikers
                 | Self::GangGrassrivers
                 | Self::GangAmbrosia
+                | Self::GangByModel
         )
+    }
+
+    pub fn from_ped_model(model_hash: u64) -> Self {
+        if GANG_PED_MODELS.contains(&model_hash) {
+            Self::GangByModel
+        } else {
+            Self::Unknown
+        }
     }
 }
 

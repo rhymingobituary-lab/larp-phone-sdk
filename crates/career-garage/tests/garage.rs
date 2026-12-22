@@ -30,3 +30,22 @@ fn garage_buy_non_destructive_failed_retrieve_and_60_percent_resale() {
     assert_eq!(refund, (boat.price * 60) / 100);
     assert!(garage.vehicles().is_empty());
 }
+
+#[test]
+fn a_refused_payment_does_not_block_the_next_one() {
+    let mut garage = Garage::new();
+    let mut journal = MoneyJournal::new(ModNamespace::CareerGarage);
+    let save = SaveIdentity { slot: 9, generation: 1 };
+    let boat = WATER_AND_AIR_CATALOG[0];
+
+    let refused = garage.purchase(&mut journal, save, boat, 200_000, false, |_| None);
+    assert_eq!(refused, Err(GarageError::BankRefused));
+    assert!(garage.vehicles().is_empty());
+    let stored = garage
+        .purchase(&mut journal, save, boat, 200_000, false, |a| Some(200_000 - a))
+        .unwrap();
+
+    assert_eq!(garage.sell(&mut journal, save, stored.id, 0, false, |_| None), Err(GarageError::BankRefused));
+    assert_eq!(garage.vehicles().len(), 1);
+    assert!(garage.sell(&mut journal, save, stored.id, 0, false, Some).is_ok());
+}

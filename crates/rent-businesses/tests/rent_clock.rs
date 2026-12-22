@@ -35,3 +35,32 @@ fn daily_rent_pays_once_per_day_handles_backwards_clock_and_skips_suspended_busi
     assert_eq!(day12.len(), 1);
     assert_eq!(day12[0].property_id, p2);
 }
+
+fn ledger_with_one_property(cat: &Catalog) -> Ledger {
+    let save = SaveIdentity { slot: 1, generation: 1 };
+    let mut journal = MoneyJournal::new(ModNamespace::RentBusinesses);
+    let mut ledger = Ledger::new();
+    ledger.buy(cat, &mut journal, save, PropertyId(1), 1_000_000, false, |a| Some(1_000_000 - a)).unwrap();
+    ledger
+}
+
+#[test]
+fn loading_an_earlier_save_pays_nothing_at_once_but_rent_resumes_the_next_day() {
+    let cat = Catalog::default_leonida();
+    let mut ledger = ledger_with_one_property(&cat);
+    RentClock::advance(20, &cat, &mut ledger, None);
+    assert_eq!(RentClock::advance(21, &cat, &mut ledger, None).len(), 1);
+
+    assert!(RentClock::advance(5, &cat, &mut ledger, None).is_empty());
+    assert!(RentClock::advance(5, &cat, &mut ledger, None).is_empty());
+    assert_eq!(RentClock::advance(6, &cat, &mut ledger, None).len(), 1);
+}
+
+#[test]
+fn sleeping_through_midnight_changes_the_day_number() {
+    use larp_rent_businesses::rent_clock::day_number;
+    // The game counts months from 0.
+    assert!(day_number(2026, 0, 31) < day_number(2026, 1, 1));
+    assert!(day_number(2026, 11, 31) < day_number(2027, 0, 1));
+    assert_eq!(day_number(2026, 3, 9), day_number(2026, 3, 9));
+}

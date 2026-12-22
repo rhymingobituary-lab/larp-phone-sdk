@@ -48,6 +48,28 @@ pub struct RealDate {
     pub day: u8,
 }
 
+impl RealDate {
+    /// Today's date in UTC.
+    pub fn today() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Self::from_unix_secs(now.map_or(0, |d| d.as_secs()))
+    }
+
+    pub fn from_unix_secs(secs: u64) -> Self {
+        // Howard Hinnant's `civil_from_days`, for dates from 1970 on.
+        let z = secs / 86_400 + 719_468;
+        let era = z / 146_097;
+        let doe = z % 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + u64::from(month <= 2);
+        Self { year: year as u16, month: month as u8, day: day as u8 }
+    }
+}
+
 /// Verified GTA VI 1.0.2.1 cars used for showroom daily rotation (24 distinct models).
 pub const CAR_POOL: &[VehicleOffer] = &[
     VehicleOffer { model_name: "tempesta", model_hash: 0xC5DF_EB18_0225_A12A, display_name: "Pegassi Tempesta", domain: VehicleDomain::Car, price: 325_000 },

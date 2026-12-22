@@ -1,7 +1,6 @@
 # ABI, Source, and Toolchain Audit — GTA VI 1.0.2.1 / LarpCity 1.2.6
 
 **Audit Date:** 21 December 2026
-**Workspace:** `work/larp-sandbox-mods` (branch `feature/five-standalone-mods`)
 
 ## 1. Local Target Binary Identity (Verified Locally)
 
@@ -18,19 +17,19 @@
 
 | Repository / Source | Pinned Commit | License | Reuse Policy |
 | --- | --- | --- | --- |
-| Local LARP fork (`larp-rc2-delay`, read-only) | `c889607d8671e13cbdd738d2903ca68fc9281f17` | GPL-3.0 | Read-only loader/HLE inspection only; never edited or linked. |
-| `letilav0/VISE` (`work/source-review/vise`) | `5f08670876891d680828b344b8e0f765ee5199f9` | MIT | Audited research reference (1.0.2.1 RVAs, native call ABI, XGameSave/bank patterns). Retain MIT attribution in `THIRD-PARTY.md` for any adapted design/constants. |
+| LARP | `c889607d8671e13cbdd738d2903ca68fc9281f17` | GPL-3.0 | Read-only loader/HLE inspection only; never edited or linked. |
+| `letilav0/VISE` | `5f08670876891d680828b344b8e0f765ee5199f9` | MIT | Audited research reference (1.0.2.1 RVAs, native call ABI, XGameSave/bank patterns). Retain MIT attribution in `THIRD-PARTY.md` for any adapted design/constants. |
 | `viper-mods/mod-police-response-time` | `1f15c5119f542a118284f552a8d34e4a28b06e81` | GPL-3.0-or-later | Police dispatch hook research and timing core basis; integrated later in separate GPL police crate only. |
-| `viper` (`work/source-review/viper`) | `a4fb9fa03e192ad88b45c4a10bcee191e778f193` | GPL-3.0 | Inspected to confirm `NOENTRY`/link-block runtime incompatibility with standard LARP `LoadLibraryW`. Not used. |
-| `work/police-response-port` | `13108fe5655e2192505c593cac0eaf0c58d518a3` | GPL-3.0-or-later | Existing offline police timing core (10 passing tests). Integrated in final phase only. |
-| `homestead` (`work/source-review/homestead`) | `7d71a0acf7677cdd2ecd5d1fdb6069401019018e` | Custom (no altered redistribution) | Functional/advertised specification reference only. Zero code, binaries, art, or private records copied. |
-| `rent-mod` (`work/source-review/rent-mod`) | `5c530c31ad56672647b49d135b8a3a92b6cc4b68` | Unlicensed (no LICENSE file) | Functional/behavioural reference only. Zero Luau source or images copied. |
-| `dispatch-life` (`work/source-review/dispatch-life`) | `0b9e6e8f90c83cd3d60cfd952288c9738b2bfddd` | Custom (no redistribution/modification) | Functional/advertised specification reference only. Zero code, `hid.dll`, or assets copied. |
+| `viper` | `a4fb9fa03e192ad88b45c4a10bcee191e778f193` | GPL-3.0 | Inspected to confirm `NOENTRY`/link-block runtime incompatibility with standard LARP `LoadLibraryW`. Not used. |
+| Offline police timing port | `13108fe5655e2192505c593cac0eaf0c58d518a3` | GPL-3.0-or-later | Existing offline police timing core (10 passing tests). Integrated in final phase only. |
+| `homestead` | `7d71a0acf7677cdd2ecd5d1fdb6069401019018e` | Custom (no altered redistribution) | Functional/advertised specification reference only. Zero code, binaries, art, or private records copied. |
+| `rent-mod` | `5c530c31ad56672647b49d135b8a3a92b6cc4b68` | Unlicensed (no LICENSE file) | Functional/behavioural reference only. Zero Luau source or images copied. |
+| `dispatch-life` | `0b9e6e8f90c83cd3d60cfd952288c9738b2bfddd` | Custom (no redistribution/modification) | Functional/advertised specification reference only. Zero code, `hid.dll`, or assets copied. |
 | ViceDealerships | No public source repo identified | Proprietary / binary release | Functional description reference only. Zero binaries, art, or configs copied. |
 
 ## 3. LarpCity 1.2.6 Loader and Image Lifecycle
 
-Inspected in `larp-rc2-delay/apps/larp/src/main.rs`, `apps/larp/src/mods.rs`, `apps/larp/src/run.rs`, and `crates/larp-loader/src/prepare.rs`:
+Inspected in `apps/larp/src/main.rs`, `apps/larp/src/mods.rs`, `apps/larp/src/run.rs`, and `crates/larp-loader/src/prepare.rs`:
 
 1. `mods::load_all(host)` executes in `main.rs` **before** `run::run` maps the game image. It scans `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods` (sorted, deduplicated by lowercase filename) and loads every `.dll`/`.asi` via standard `LoadLibraryW`.
 2. Therefore `DllMain` **must** only spawn a deferred background worker thread (holding no game state and touching no game memory under the OS loader lock).
@@ -58,6 +57,9 @@ Every entry below was verified directly against `<game_dir>/game_scarlett_master
 | `CDispatchService::SpawnNewResourcesForIncident` | `0x006CD920` | `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 58` (16 B) | `police-response-time` | Verified on local EXE |
 | `DT8_SpawnCruiserForExistingOrder` | `0x02F32CB0` | `41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC 38 01 00 00` (19 B) | `police-response-time` | Verified on local EXE |
 | `Incident_TriggerDispatch` | `0x0595D420` | `48 8B 81 40 B2 00 00 84 D2 74 26 48 0F BA E0 20` (16 B) | `police-response-time` | Verified on local EXE |
+| Frame count getter | `0x03EB1EF0` | `8B 05 4E D0 D0 06 C3` (7 B) | VISE | Verified on local EXE |
+| Mission flag setter | `0x03E95DE0` | `38 0D 52 B0 FA 05 74 06 88 0D 4A B0 FA 05 C3` (15 B) | VISE `mission_replay.cpp` | Verified on local EXE |
+| Active save name | `0x078B4880` | data, so no bytes to check | VISE | Only logged; not confirmed in-game |
 
 ### Script-Context & Native Invocation Invariants (1.0.2.1)
 
@@ -67,7 +69,7 @@ Every entry below was verified directly against `<game_dir>/game_scarlett_master
 - Native handlers follow `void (*)(Gta6NativeCallCtx*)` where:
   - `Gta6NativeCallCtx` = `{ args: *mut u64, result: *mut u64, arg_count: i32, reserved: i32 }`.
   - Both `args` (`[u64; 32]`) and `result` (`[u64; 16]`, 128 bytes) **must be 32-byte aligned** because 1.0.2.1 handlers emit AVX2 `vmovaps`/`vmovups` writes of up to 80 bytes into `result`.
-- Native hashes and verified 1.0.2.1 handler RVAs are cataloged in `work/source-review/vise/profiles/natives.1.0.2.1.json` (MIT, derived from `ragetools/vi-natives` + VISE 1.0.2.1 RVA verification). Each native added in Task 4+ must have its RVA verified against the local `game_scarlett_master.exe` before use.
+- Native hashes and verified 1.0.2.1 handler RVAs are cataloged in VISE's `profiles/natives.1.0.2.1.json` (MIT, derived from `ragetools/vi-natives` + VISE 1.0.2.1 RVA verification). Each native added in Task 4+ must have its RVA verified against the local `game_scarlett_master.exe` before use.
 
 ### XGameSave Story-Save Integration (Verified Against LARP HLE)
 

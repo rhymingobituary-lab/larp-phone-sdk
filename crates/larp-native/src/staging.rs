@@ -1,11 +1,11 @@
-//! Tracks the one work vehicle a shift staged, from spawn request to ready-to-drive.
+//! Tracks one vehicle a mod spawned, from spawn request to ready-to-drive.
 //!
 //! The create queue reports no entity handle, so the vehicle has to be found by position and
 //! model. To avoid adopting a different vehicle of the same model, the search starts only once
-//! the request was accepted, ignores a vehicle that already stood there, looks only next to the
+//! the request was accepted, ignores vehicles that already stood there, looks only next to the
 //! spawn point, and stops at the first hit. Traffic passing that spot mid-search can still match.
 
-use larp_native::native::EntityHandle;
+use crate::native::EntityHandle;
 
 /// How far from the spawn point the freshly created vehicle may be found.
 pub const FIND_RADIUS_M: f32 = 8.0;
@@ -19,23 +19,23 @@ pub const SETTLE_MS: i32 = 750;
 /// Game time to keep looking for a vehicle whose spawn request was accepted.
 pub const FIND_TIMEOUT_MS: i32 = 10_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum StagedVehicle {
     #[default]
     NotSpawned,
-    Searching { since_ms: i32, ignore: Option<EntityHandle> },
+    Searching { since_ms: i32, ignore: Vec<EntityHandle> },
     Settling { vehicle: EntityHandle, since_ms: i32 },
     Ready(EntityHandle),
-    /// Failed to spawn, never found, or gone. The shift carries on without it.
+    /// Failed to spawn, never found, or gone.
     Lost,
 }
 
 impl StagedVehicle {
-    /// The create queue accepted the spawn request. `already_there` is a vehicle of the same
-    /// model that stood at the spawn point beforehand, such as one from an earlier shift.
-    pub fn spawned(&mut self, now_ms: i32, already_there: Option<EntityHandle>) {
+    /// The create queue accepted the spawn request. `already_there` are the vehicles of the
+    /// same model that stood at the spawn point beforehand, such as ones spawned earlier.
+    pub fn spawned(&mut self, now_ms: i32, already_there: impl IntoIterator<Item = EntityHandle>) {
         if *self == Self::NotSpawned {
-            *self = Self::Searching { since_ms: now_ms, ignore: already_there };
+            *self = Self::Searching { since_ms: now_ms, ignore: already_there.into_iter().collect() };
         }
     }
 
@@ -67,10 +67,10 @@ impl StagedVehicle {
 
     /// Adopts `vehicle` if we are still looking for ours. Returns whether it was adopted.
     pub fn found(&mut self, vehicle: EntityHandle, now_ms: i32) -> bool {
-        let Self::Searching { ignore, .. } = *self else {
+        let Self::Searching { ignore, .. } = &*self else {
             return false;
         };
-        if !vehicle.is_valid() || ignore == Some(vehicle) {
+        if !vehicle.is_valid() || ignore.contains(&vehicle) {
             return false;
         }
         *self = Self::Settling { vehicle, since_ms: now_ms };
@@ -99,7 +99,7 @@ impl StagedVehicle {
         }
     }
 
-    /// Whether sitting in `vehicle`, already known to be the right model, starts the shift.
+    /// Whether `vehicle`, already known to be the right model, may stand in for the spawned one.
     /// Once ours is lost any matching vehicle will do, so the player is never stuck.
     pub fn can_board(&self, vehicle: EntityHandle) -> bool {
         match *self {

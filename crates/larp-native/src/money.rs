@@ -73,6 +73,18 @@ pub enum MoneyError {
     Store(StoreError),
 }
 
+/// What to tell the player when a payment did not go through. `None` means the reason is not a
+/// [`MoneyError`], such as the game's bank refusing the transfer.
+pub fn refusal_message(reason: Option<&MoneyError>) -> String {
+    match reason {
+        Some(MoneyError::InsufficientFunds { balance, required }) => {
+            format!("Need ${required} in BuckMe Bank (have ${balance})")
+        }
+        Some(MoneyError::MissionActive) => "Not available during a mission".to_string(),
+        _ => "BuckMe could not complete the payment".to_string(),
+    }
+}
+
 /// Outcome of finishing or reconciling an interrupted bank transaction against observed
 /// game bank state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +212,18 @@ impl MoneyJournal {
         }
 
         Ok(settle_entry(entry, observed_after_balance))
+    }
+
+    /// Abandons a pending transaction after the bank refused it without moving money, so that it
+    /// does not block the next one.
+    pub fn abort(&mut self, tx_id: u64) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.tx_id == tx_id && e.state == TxState::Pending)
+        {
+            entry.state = TxState::Aborted;
+        }
     }
 
     /// Idempotently reconciles any pending transaction on `current_save_id.slot` against

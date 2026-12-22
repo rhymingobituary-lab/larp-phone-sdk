@@ -3,6 +3,13 @@
 use crate::catalog::{Catalog, PropertyId};
 use crate::ledger::Ledger;
 
+/// Orders in-game calendar dates; only comparisons are meaningful. `month` counts from 0, as the
+/// game does.
+pub fn day_number(year: i32, month: i32, day_of_month: i32) -> u32 {
+    let days = i64::from(year) * 372 + i64::from(month) * 31 + i64::from(day_of_month);
+    days.clamp(0, i64::from(u32::MAX - 1)) as u32
+}
+
 /// One day's rent payout for a single owned property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RentPayment {
@@ -19,7 +26,9 @@ impl RentClock {
     ///
     /// Rules:
     /// - First observed day initializes the clock without paying retroactively.
-    /// - Repeated ticks on the same day or clock moving backwards pay **zero**.
+    /// - Repeated ticks on the same day pay **zero**.
+    /// - A date in the past means an earlier save was loaded. That pays zero, and rent resumes from
+    ///   there: the bank balance went back with the save, so those days are due again.
     /// - If multiple days skipped (e.g. sleeping/fast-forward), caps catch-up to 1 day per
     ///   advance policy (or exact missed days up to `max_catchup_days`, default 1) so
     ///   time-skip bugs cannot exploit infinite rent.
@@ -35,8 +44,8 @@ impl RentClock {
             return Vec::new();
         };
 
-        // Same day or clock moved backwards -> never pay twice.
         if current_game_day <= last_paid {
+            ledger.set_last_paid_day(current_game_day);
             return Vec::new();
         }
 

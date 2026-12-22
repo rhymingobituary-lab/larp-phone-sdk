@@ -62,16 +62,19 @@ mod win_entry {
     use larp_native::image::GameImage;
     use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker, KeyCode};
     use larp_native::log::ModLogger;
+    use larp_native::money::{refusal_message, MoneyError};
     use larp_native::native::{hashes, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
     use larp_native::native_phone::SharedNativePhone;
     use larp_native::notify::LiveNotifier;
     use larp_native::phone_ui::glass_renderer::PhoneGlassRenderer;
     use larp_native::phone_ui::PhoneScreenSnapshot;
+    use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
 
     use crate::catalog::garages::GARAGES;
     use crate::catalog::homes::HOMES;
     use crate::catalog::PropertyRef;
+    use crate::ownership::OwnershipError;
     use crate::pets::{AnimalKind, PetKind};
     use crate::phone::{HomeUi, HomeView};
     use larp_native::save::{SaveIdentity, SidecarStore};
@@ -92,6 +95,7 @@ mod win_entry {
     struct LiveRuntime {
         registry: NativeRegistry,
         bank: Option<LiveBank>,
+        story: Option<LiveStory>,
         notifier: Option<LiveNotifier>,
         native_phone: Option<&'static SharedNativePhone>,
         logger: ModLogger,
@@ -122,6 +126,13 @@ mod win_entry {
             HomeView::Editor => HomeView::QuickWarp,
             HomeView::Pets => HomeView::Editor,
         }
+    }
+
+    fn payment_error(err: &OwnershipError) -> String {
+        refusal_message(match err {
+            OwnershipError::Money(money) => Some(money),
+            _ => None,
+        })
     }
 
     fn on_live_tick(ctx: GameContext) {
@@ -257,6 +268,7 @@ mod win_entry {
                     || input.consume_pressed(ModNamespace::Homes, KeyCode::PadConfirmA)
                 {
                     let save_id = SaveIdentity { slot: 1, generation: 1 };
+                    let mission_active = rt.story.is_some_and(|s| s.mission_active());
                     let warp_to = |pos: [f32; 3]| {
                         let _ = ctx.call(
                             &rt.registry,
@@ -273,6 +285,10 @@ mod win_entry {
                         );
                     };
                     match st.view {
+                        // Buying and warping can both derail a running mission.
+                        HomeView::Listings | HomeView::QuickWarp | HomeView::Garages if mission_active => {
+                            post_note(&refusal_message(Some(&MoneyError::MissionActive)));
+                        }
                         HomeView::Listings | HomeView::QuickWarp => {
                             let home = HOMES[st.selected % HOMES.len()];
                             let pref = PropertyRef::Home(home.id);
@@ -284,8 +300,7 @@ mod win_entry {
                             } else {
                                 let bank_ref = rt.bank;
                                 let bal = bank_ref
-                                    .and_then(|b| unsafe { b.read_bank_balance() })
-                                    .unwrap_or(0);
+                                    .and_then(|b| unsafe { b.read_bank_balance() });
                                 let buy_res = {
                                     let ms = &mut st.mod_state;
                                     ms.ownership.buy(
@@ -294,8 +309,8 @@ mod win_entry {
                                         home.price,
                                         save_id,
                                         &mut ms.journal,
-                                        bal,
-                                        false,
+                                        bal.unwrap_or(0),
+                                        mission_active,
                                         |amt| bank_ref.and_then(|b| unsafe { b.apply_bank_delta(-(amt as i64)) }),
                                     )
                                 };
@@ -304,9 +319,8 @@ mod win_entry {
                                         let _ = st.mod_state.ownership.save(&st.store, save_id, save_id);
                                         post_note(&format!("Purchased {} for ${paid}", home.name));
                                     }
-                                    Err(_) => {
-                                        post_note(&format!("Need ${} in BuckMe Bank (have ${bal})", home.price));
-                                    }
+                                    Err(_) if bal.is_none() => post_note(&refusal_message(None)),
+                                    Err(err) => post_note(&payment_error(&err)),
                                 }
                             }
                         }
@@ -321,8 +335,7 @@ mod win_entry {
                             } else {
                                 let bank_ref = rt.bank;
                                 let bal = bank_ref
-                                    .and_then(|b| unsafe { b.read_bank_balance() })
-                                    .unwrap_or(0);
+                                    .and_then(|b| unsafe { b.read_bank_balance() });
                                 let buy_res = {
                                     let ms = &mut st.mod_state;
                                     ms.ownership.buy(
@@ -331,8 +344,8 @@ mod win_entry {
                                         garage.price,
                                         save_id,
                                         &mut ms.journal,
-                                        bal,
-                                        false,
+                                        bal.unwrap_or(0),
+                                        mission_active,
                                         |amt| bank_ref.and_then(|b| unsafe { b.apply_bank_delta(-(amt as i64)) }),
                                     )
                                 };
@@ -341,9 +354,8 @@ mod win_entry {
                                         let _ = st.mod_state.ownership.save(&st.store, save_id, save_id);
                                         post_note(&format!("Purchased {} for ${paid}", garage.name));
                                     }
-                                    Err(_) => {
-                                        post_note(&format!("Need ${} in BuckMe Bank (have ${bal})", garage.price));
-                                    }
+                                    Err(_) if bal.is_none() => post_note(&refusal_message(None)),
+                                    Err(err) => post_note(&payment_error(&err)),
                                 }
                             }
                         }
@@ -453,6 +465,7 @@ mod win_entry {
             return;
         };
         let bank = LiveBank::bind(&image);
+        let story = LiveStory::bind(&image);
         let notifier = LiveNotifier::bind(&image);
         let Ok(tick) = TickRegistration::install(&image, on_live_tick) else {
             logger.warn("script_tick install/chain refused; remaining inactive");
@@ -488,6 +501,7 @@ mod win_entry {
         let _ = LIVE_RUNTIME.set(LiveRuntime {
             registry,
             bank,
+            story,
             notifier,
             native_phone,
             logger,

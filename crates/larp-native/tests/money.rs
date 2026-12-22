@@ -133,3 +133,14 @@ fn interrupted_debit_and_credit_reconcile_idempotently_across_restarts() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn refusal_messages_name_the_real_reason() {
+    use larp_native::money::refusal_message;
+    let short = MoneyError::InsufficientFunds { balance: 10, required: 500 };
+    assert_eq!(refusal_message(Some(&short)), "Need $500 in BuckMe Bank (have $10)");
+    assert_eq!(refusal_message(Some(&MoneyError::MissionActive)), "Not available during a mission");
+    for other in [None, Some(&MoneyError::PendingTransactionExists(3))] {
+        assert_eq!(refusal_message(other), "BuckMe could not complete the payment");
+    }
+}

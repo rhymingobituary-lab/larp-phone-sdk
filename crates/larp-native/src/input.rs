@@ -268,7 +268,7 @@ pub fn sample_live_key_mask() -> u32 {
         for dll in [b"xinput1_4.dll\0".as_slice(), b"xinput9_1_0.dll\0".as_slice()] {
             let h = unsafe { LoadLibraryA(dll.as_ptr()) };
             if !h.is_null() {
-                let proc = unsafe { GetProcAddress(h, b"XInputGetState\0".as_ptr()) };
+                let proc = unsafe { GetProcAddress(h, c"XInputGetState".as_ptr().cast()) };
                 if !proc.is_null() {
                     return Some(unsafe { std::mem::transmute::<*mut c_void, XInputGetStateFn>(proc) });
                 }

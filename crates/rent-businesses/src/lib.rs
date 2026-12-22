@@ -48,28 +48,42 @@ impl RentMod {
 #[cfg(windows)]
 mod win_entry {
     use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
 
     use super::*;
     use larp_native::bank::LiveBank;
     use larp_native::image::GameImage;
     use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker, KeyCode};
     use larp_native::log::ModLogger;
+    use larp_native::money::refusal_message;
     use larp_native::native::{hashes, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
     use larp_native::native_phone::SharedNativePhone;
     use larp_native::notify::LiveNotifier;
     use larp_native::phone_ui::glass_renderer::PhoneGlassRenderer;
     use larp_native::phone_ui::PhoneScreenSnapshot;
+    use larp_native::save::SaveIdentity;
+    use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
     use larp_native::xgamesave_hook::XGameSaveProbe;
 
     use crate::catalog::Point;
+    use crate::ledger::LedgerError;
+    use crate::rent_clock::{day_number, RentClock};
+
+    /// How long the in-game date must stay the same before it counts. The date can briefly be wrong
+    /// while a save loads.
+    const DATE_SETTLE: Duration = Duration::from_secs(5);
+    const RENT_RETRY: Duration = Duration::from_secs(10);
 
     struct LiveState {
         mod_state: RentMod,
         tracker: InputTracker,
         arbiter: InputArbiter,
         glass: PhoneGlassRenderer,
-        last_clock_hour: Option<i32>,
+        /// In-game day last seen, and since when.
+        today: Option<(u32, Instant)>,
+        rent_retry_at: Option<Instant>,
+        save_name: Option<String>,
         logged_first_tick: bool,
         store: larp_native::save::SidecarStore,
     }
@@ -77,6 +91,7 @@ mod win_entry {
     struct LiveRuntime {
         registry: NativeRegistry,
         bank: Option<LiveBank>,
+        story: Option<LiveStory>,
         notifier: Option<LiveNotifier>,
         native_phone: Option<&'static SharedNativePhone>,
         logger: ModLogger,
@@ -88,6 +103,72 @@ mod win_entry {
     unsafe impl Send for LiveRuntime {}
 
     static LIVE_RUNTIME: OnceLock<LiveRuntime> = OnceLock::new();
+
+    fn game_day(ctx: GameContext, registry: &NativeRegistry) -> Option<u32> {
+        let read = |hash| match ctx.call(registry, hash, &[]) {
+            Ok(NativeValue::Int(v)) => Some(v),
+            _ => None,
+        };
+        Some(day_number(
+            read(hashes::GET_CLOCK_YEAR)?,
+            read(hashes::GET_CLOCK_MONTH)?,
+            read(hashes::GET_CLOCK_DAY_OF_MONTH)?,
+        ))
+    }
+
+    /// Pays the day's rent once the in-game date has moved on. The day only counts as paid when the
+    /// bank took the money.
+    fn collect_rent(rt: &LiveRuntime, st: &mut LiveState, today: u32, save_id: SaveIdentity) {
+        let now = Instant::now();
+        let since = match st.today {
+            Some((day, since)) if day == today => since,
+            _ => {
+                st.today = Some((today, now));
+                return;
+            }
+        };
+        if now.duration_since(since) < DATE_SETTLE
+            || st.mod_state.ledger.last_paid_day() == Some(today)
+            || st.rent_retry_at.is_some_and(|at| now < at)
+        {
+            return;
+        }
+
+        let suspended = st.mod_state.takeovers.suspended_property();
+        let mut ledger = st.mod_state.ledger.clone();
+        let payments = RentClock::advance(today, &st.mod_state.catalog, &mut ledger, suspended);
+        let total: u64 = payments.iter().map(|p| p.amount).sum();
+        if total > 0 {
+            if rt.bank.and_then(|b| unsafe { b.apply_bank_delta(total as i64) }).is_none() {
+                st.rent_retry_at = Some(now + RENT_RETRY);
+                rt.logger.warn(&format!("bank refused ${total} rent; retrying"));
+                return;
+            }
+            for payment in &payments {
+                ledger.record_rent_paid(payment.property_id, payment.amount);
+            }
+        }
+        st.rent_retry_at = None;
+        st.mod_state.ledger = ledger;
+        if !st.mod_state.ledger.owned_ids().is_empty() {
+            let blob = st.mod_state.ledger.encode();
+            let _ = st.store.commit(save_id, save_id, ModNamespace::RentBusinesses, &blob);
+        }
+        if total > 0 {
+            let msg = format!("Collected ${total} daily rent");
+            rt.logger.info(&msg);
+            if let Some(n) = rt.notifier {
+                unsafe { n.post_mobile_card("BuckMe Foreclosures", &msg, 6.0) };
+            }
+        }
+    }
+
+    fn payment_error(err: &LedgerError) -> String {
+        refusal_message(match err {
+            LedgerError::Money(money) => Some(money),
+            _ => None,
+        })
+    }
 
     fn on_live_tick(ctx: GameContext) {
         let Some(rt) = LIVE_RUNTIME.get() else {
@@ -144,41 +225,24 @@ mod win_entry {
             ));
         }
 
-        // Daily passive rent collection on in-game midnight rollover (CLOCK::GET_CLOCK_HOURS).
-        if in_world {
-            if let Ok(NativeValue::Int(hour)) = ctx.call(&rt.registry, hashes::GET_CLOCK_HOURS, &[]) {
-                if let Some(prev_hour) = st.last_clock_hour {
-                    if hour < prev_hour && prev_hour >= 22 {
-                        let ms = &mut st.mod_state;
-                        let suspended = ms.takeovers.suspended_property();
-                        let mut payout = 0u64;
-                        let owned_ids: Vec<crate::catalog::PropertyId> =
-                            ms.ledger.owned_ids().into_iter().collect();
-                        for pid in owned_ids {
-                            if suspended == Some(pid) {
-                                continue;
-                            }
-                            if let Some(daily_rent) = ms.catalog.get(pid).map(|p| p.daily_rent) {
-                                payout = payout.saturating_add(daily_rent);
-                                ms.ledger.record_rent_paid(pid, daily_rent);
-                            }
-                        }
-                        if payout > 0 {
-                            let credited = rt
-                                .bank
-                                .and_then(|b| unsafe { b.apply_bank_delta(payout as i64) })
-                                .is_some();
-                            let msg = format!("Collected ${payout} daily rent");
-                            rt.logger.info(&format!("{msg} (credited={credited})"));
-                            if let Some(n) = rt.notifier {
-                                unsafe { n.post_mobile_card("BuckMe Foreclosures", &msg, 6.0) };
-                            }
-                        }
-                    }
-                }
-                st.last_clock_hour = Some(hour);
+        let save_id = SaveIdentity { slot: 1, generation: 1 };
+        let is_playing = matches!(
+            ctx.call(&rt.registry, hashes::IS_PLAYER_PLAYING, &[NativeValue::Int(0)]),
+            Ok(NativeValue::Bool(true))
+        );
+        if in_world && is_playing {
+            if let Some(today) = game_day(ctx, &rt.registry) {
+                collect_rent(rt, &mut st, today, save_id);
+            }
+            // Ownership is still shared by all saves. This records how the game names the save in
+            // use, which has to be known before it can be kept per save.
+            let save_name = rt.story.and_then(|s| s.active_save_name());
+            if save_name != st.save_name {
+                rt.logger.info(&format!("active save: {save_name:?}"));
+                st.save_name = save_name;
             }
         }
+        let mission_active = rt.story.is_some_and(|s| s.mission_active());
 
         if let Some(hub) = ctx.hub() {
             st.arbiter.sync_from_hub(hub);
@@ -249,14 +313,12 @@ mod win_entry {
                 unsafe { n.post_mobile_card("BuckMe Foreclosures", msg, 5.0) };
             }
         };
-        let save_id = larp_native::save::SaveIdentity { slot: 1, generation: 1 };
         let bank_ref = rt.bank;
         match action {
             crate::phone::PhoneAction::BuyConfirmed(prop_id) => {
                 if let Some(prop) = st.mod_state.catalog.get(prop_id).cloned() {
                     let bal = bank_ref
-                        .and_then(|b| unsafe { b.read_bank_balance() })
-                        .unwrap_or(0);
+                        .and_then(|b| unsafe { b.read_bank_balance() });
                     let res = {
                         let ms = &mut st.mod_state;
                         ms.ledger.buy(
@@ -264,8 +326,8 @@ mod win_entry {
                             &mut ms.journal,
                             save_id,
                             prop.id,
-                            bal,
-                            false,
+                            bal.unwrap_or(0),
+                            mission_active,
                             |amt| bank_ref.and_then(|b| unsafe { b.apply_bank_delta(-(amt as i64)) }),
                         )
                     };
@@ -275,32 +337,34 @@ mod win_entry {
                             let _ = st.store.commit(save_id, save_id, ModNamespace::RentBusinesses, &blob);
                             post_note(&format!("Bought {} (${paid} | +${}/day)", prop.address, prop.daily_rent));
                         }
-                        Err(_) => {
-                            post_note(&format!("Need ${} in BuckMe Bank (have ${bal})", prop.price));
-                        }
+                        Err(_) if bal.is_none() => post_note(&refusal_message(None)),
+                        Err(err) => post_note(&payment_error(&err)),
                     }
                 }
             }
             crate::phone::PhoneAction::SellConfirmed(prop_id) => {
                 if let Some(prop) = st.mod_state.catalog.get(prop_id).cloned() {
                     let bal = bank_ref
-                        .and_then(|b| unsafe { b.read_bank_balance() })
-                        .unwrap_or(0);
+                        .and_then(|b| unsafe { b.read_bank_balance() });
                     let sell_res = {
                         let ms = &mut st.mod_state;
                         ms.ledger.sell(
                             &mut ms.journal,
                             save_id,
                             prop.id,
-                            bal,
-                            false,
+                            bal.unwrap_or(0),
+                            mission_active,
                             |amt| bank_ref.and_then(|b| unsafe { b.apply_bank_delta(amt as i64) }),
                         )
                     };
-                    if let Ok(refund) = sell_res {
-                        let blob = st.mod_state.ledger.encode();
-                        let _ = st.store.commit(save_id, save_id, ModNamespace::RentBusinesses, &blob);
-                        post_note(&format!("Sold {} for ${refund}", prop.address));
+                    match sell_res {
+                        Ok(refund) => {
+                            let blob = st.mod_state.ledger.encode();
+                            let _ = st.store.commit(save_id, save_id, ModNamespace::RentBusinesses, &blob);
+                            post_note(&format!("Sold {} for ${refund}", prop.address));
+                        }
+                        Err(_) if bal.is_none() => post_note(&refusal_message(None)),
+                        Err(err) => post_note(&payment_error(&err)),
                     }
                 }
             }
@@ -353,6 +417,7 @@ mod win_entry {
             return;
         };
         let bank = LiveBank::bind(&image);
+        let story = LiveStory::bind(&image);
         let notifier = LiveNotifier::bind(&image);
         logger.info(&format!(
             "BuckMe Foreclosures app: bank_ok={} notify_ok={} xgamesave_ok={}",
@@ -385,7 +450,7 @@ mod win_entry {
             .join("sandbox-saves");
         let store = larp_native::save::SidecarStore::new(store_root);
         let mut mod_state = RentMod::new();
-        let save_id = larp_native::save::SaveIdentity { slot: 1, generation: 1 };
+        let save_id = SaveIdentity { slot: 1, generation: 1 };
         if let Ok(Some(blob)) = store.load(save_id, ModNamespace::RentBusinesses) {
             if let Ok(loaded) = crate::ledger::Ledger::decode(&blob) {
                 logger.info(&format!("restored {} owned properties from sidecar", loaded.owned_list().len()));
@@ -395,6 +460,7 @@ mod win_entry {
         let _ = LIVE_RUNTIME.set(LiveRuntime {
             registry,
             bank,
+            story,
             notifier,
             native_phone,
             logger,
@@ -403,7 +469,9 @@ mod win_entry {
                 tracker: InputTracker::new(),
                 arbiter: InputArbiter::new(),
                 glass: PhoneGlassRenderer::new(),
-                last_clock_hour: None,
+                today: None,
+                rent_retry_at: None,
+                save_name: None,
                 logged_first_tick: false,
                 store,
             }),

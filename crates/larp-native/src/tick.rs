@@ -6,7 +6,7 @@ use crate::input::InputSnapshot;
 use crate::native::{NativeError, NativeRegistry, NativeValue};
 use crate::ui::UiFrame;
 
-/// Callback invoked once per validated `scrThread_interp` visit.
+/// Callback invoked at most once per game frame, inside a validated `scrThread_interp` visit.
 pub type TickFn = fn(GameContext);
 
 /// Evidence gathered at `scrThread_interp` entry before constructing [`GameContext`].

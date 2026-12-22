@@ -114,6 +114,24 @@ pub fn apply_delta_to_stacks(stacks: &mut [i64], delta: i64, is_bank: bool) -> O
     Some(after as u64)
 }
 
+/// Offsets in `mem` of 8-byte cells holding `(wallet, bank)`, skipping the first cell because the
+/// money object's class pointer precedes its fields.
+///
+/// Memory must be checked for readability per region, not per cell: one `VirtualQuery` costs about
+/// 1 us under Wine, so querying each of the 2 million cells froze the game for about 2 seconds.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn money_cell_offsets(mem: &[u8], wallet: i32, bank: i32) -> impl Iterator<Item = usize> + '_ {
+    let mut want = [0u8; 8];
+    want[..4].copy_from_slice(&wallet.to_le_bytes());
+    want[4..].copy_from_slice(&bank.to_le_bytes());
+    mem.as_chunks::<8>()
+        .0
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(move |(i, cell)| (*cell == want).then_some(i * 8))
+}
+
 /// Verified runtime handle to GTA VI 1.0.2.1's BuckMe bank functions.
 #[derive(Clone, Copy)]
 pub struct LiveBank {
@@ -365,26 +383,28 @@ impl LiveBank {
                     self.notify_hud_wallet_updated();
                     self.refresh_hud_money_object(wallet_before, bank_before);
                 }
-                return unsafe { self.read_bank_balance() };
+                let expected = bank_before.saturating_add(delta).min(MAX_BALANCE) as u64;
+                return unsafe { self.read_bank_balance() }.or(Some(expected));
             }
             return None;
         }
 
         let mut quantities = [0i64; MAX_STACKS];
-        for i in 0..collector.count {
-            quantities[i] = unsafe { (*collector.items[i]).quantity };
+        for (quantity, &item) in quantities.iter_mut().zip(&collector.items[..collector.count]) {
+            *quantity = unsafe { (*item).quantity };
         }
-        apply_delta_to_stacks(&mut quantities[..collector.count], delta, true)?;
-        for i in 0..collector.count {
+        let expected = apply_delta_to_stacks(&mut quantities[..collector.count], delta, true)?;
+        for (&quantity, &item) in quantities.iter().zip(&collector.items[..collector.count]) {
             unsafe {
-                (*collector.items[i]).quantity = quantities[i];
+                (*item).quantity = quantity;
             }
         }
 
         unsafe {
             self.notify_hud_wallet_updated();
             self.refresh_hud_money_object(wallet_before, bank_before);
-            self.read_bank_balance()
+            // The money has moved: a failed re-read must not look like a refused payment.
+            self.read_bank_balance().or(Some(expected))
         }
     }
 
@@ -546,7 +566,7 @@ impl LiveBank {
     #[cfg(windows)]
     unsafe fn refresh_hud_money_object(&self, wallet_before: i64, bank_before: i64) {
         use std::ffi::c_void;
-        use crate::hook::win32::is_readable;
+        use crate::hook::win32::{is_readable, readable_regions};
 
         const SCRIPT_MEM_SIZE: usize = 0x100_0000;
         const MONEY_CLASS_TYPE: u32 = 0x8DEB_FB98;
@@ -573,27 +593,23 @@ impl LiveBank {
         }
 
         let mut matched_field: usize = 0;
-        let mut off = 8usize;
-        while off + 8 <= SCRIPT_MEM_SIZE {
-            let cell_addr = start + off;
-            if is_readable(cell_addr - 8, 16) {
-                let w = unsafe { std::ptr::read_unaligned(cell_addr as *const i32) };
-                let b = unsafe { std::ptr::read_unaligned((cell_addr + 4) as *const i32) };
-                if w == wallet_i32 && b == bank_before {
-                    let klass = unsafe { std::ptr::read_unaligned((cell_addr - 8) as *const usize) };
-                    if klass >= 0x10000
-                        && is_readable(klass + 0x18, 4)
-                        && unsafe { std::ptr::read_unaligned((klass + 0x18) as *const u32) }
-                            == MONEY_CLASS_TYPE
-                    {
-                        if matched_field != 0 {
-                            return; // ambiguous: do not write
-                        }
-                        matched_field = cell_addr + 4;
+        for (region, len) in readable_regions(start, SCRIPT_MEM_SIZE) {
+            // SAFETY: `region..region + len` was just reported committed and readable.
+            let mem = unsafe { std::slice::from_raw_parts(region as *const u8, len) };
+            for off in money_cell_offsets(mem, wallet_i32, bank_before) {
+                let cell_addr = region + off;
+                let klass = unsafe { std::ptr::read_unaligned((cell_addr - 8) as *const usize) };
+                if klass >= 0x10000
+                    && is_readable(klass + 0x18, 4)
+                    && unsafe { std::ptr::read_unaligned((klass + 0x18) as *const u32) }
+                        == MONEY_CLASS_TYPE
+                {
+                    if matched_field != 0 {
+                        return; // ambiguous: do not write
                     }
+                    matched_field = cell_addr + 4;
                 }
             }
-            off += 8;
         }
         if matched_field == 0 {
             return;
@@ -617,6 +633,22 @@ impl LiveBank {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn money_cells_are_found_by_wallet_and_bank_on_eight_byte_steps() {
+        let mut mem = vec![0u8; 64];
+        let put = |mem: &mut Vec<u8>, at: usize, wallet: i32, bank: i32| {
+            mem[at..at + 4].copy_from_slice(&wallet.to_le_bytes());
+            mem[at + 4..at + 8].copy_from_slice(&bank.to_le_bytes());
+        };
+        put(&mut mem, 0, 70, 900); // no object header before it
+        put(&mut mem, 16, 70, 900);
+        put(&mut mem, 28, 70, 900); // misaligned
+        put(&mut mem, 40, 70, 901);
+        put(&mut mem, 56, 70, 900);
+        assert_eq!(money_cell_offsets(&mem, 70, 900).collect::<Vec<_>>(), [16, 56]);
+        assert_eq!(money_cell_offsets(&mem[..4], 70, 900).count(), 0);
+    }
 
     #[test]
     fn stack_delta_math_prevents_overdraft_and_adds_to_top_bank_tier() {

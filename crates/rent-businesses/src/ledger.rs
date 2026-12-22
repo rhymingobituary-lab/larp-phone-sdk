@@ -97,6 +97,7 @@ impl Ledger {
             .map_err(LedgerError::Money)?;
 
         let Some(after) = execute_debit(prop.price) else {
+            journal.abort(tx.tx_id);
             return Err(LedgerError::BankRefused);
         };
         let decision = journal
@@ -147,6 +148,7 @@ impl Ledger {
             .map_err(LedgerError::Money)?;
 
         let Some(after) = execute_credit(refund) else {
+            journal.abort(tx.tx_id);
             return Err(LedgerError::BankRefused);
         };
         let decision = journal

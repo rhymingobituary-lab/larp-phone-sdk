@@ -7,9 +7,7 @@ Zero floating 2D windows, zero VISE dependency, zero link-time `.lib` required, 
 ## Package Layout
 
 ```text
-larp-phone-sdk-v0.1.0/
-├── bin/
-│   └── larp_phone_host.dll         # Drop into Larp/mods/ alongside your mod DLL
+sdk/larp-phone/
 ├── include/
 │   └── larp_phone.h                # Single-header C99/C++17 ABI v1 + runtime loader
 ├── rust/
@@ -22,7 +20,7 @@ larp-phone-sdk-v0.1.0/
 
 ## Quick Start (C / C++)
 
-1. Copy `bin/larp_phone_host.dll` into your game's `Larp/mods/` folder alongside your mod `.dll`.
+1. Build `larp_phone_host.dll` (`cargo build --release -p larp-phone-host --target x86_64-pc-windows-msvc`) and copy it into your game's `Larp/mods/` folder alongside your mod `.dll`.
 2. Include `include/larp_phone.h` in your mod (no `.lib` needed):
 
 ```c

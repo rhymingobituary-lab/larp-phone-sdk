@@ -136,13 +136,66 @@ pub struct OwnedTickHub {
     pub rent_hideout_y_bits: AtomicU32,
     pub rent_hideout_z_bits: AtomicU32,
     pub rent_hideout_r_bits: AtomicU32,
-    /// Total validated script ticks observed by this process-local hub.
+    /// Ticks passed on to the mods: one per frame, or one per script visit if the game's frame
+    /// counter could not be verified.
     pub total_ticks: AtomicU64,
     /// Shared process-local Leonida smartphone overlay host pointer (`SharedPhoneHost*`).
     pub phone_host_ptr: AtomicUsize,
     /// Shared process-local native 3D GTA VI smartphone grid bridge (`SharedNativePhone*`).
     pub native_phone_ptr: AtomicUsize,
     slots: [OwnedCallbackSlot; Self::MAX_SLOTS],
+    // Only the DLL that created the hub uses the fields below. They stay last so that DLLs built
+    // before they existed still find everything above at the same offsets.
+    frame_gate: FrameGate,
+    /// Address of the game's frame-count function, or `0` when it could not be verified.
+    frame_count_fn: AtomicUsize,
+}
+
+/// Lets mod callbacks run once per game frame.
+///
+/// `scrThread_interp` is visited once per running script, so an ungated callback repeats all its
+/// work many times per frame.
+#[repr(C)]
+#[derive(Debug)]
+pub struct FrameGate {
+    /// Last frame served, or [`Self::NONE`].
+    last_frame: AtomicU64,
+}
+
+impl Default for FrameGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameGate {
+    const NONE: u64 = u64::MAX;
+
+    pub const fn new() -> Self {
+        Self { last_frame: AtomicU64::new(Self::NONE) }
+    }
+
+    /// Whether `frame` was already served.
+    pub fn is_served(&self, frame: u32) -> bool {
+        self.last_frame.load(Ordering::Acquire) == u64::from(frame)
+    }
+
+    /// Whether this visit should run the callbacks for `frame`. Admits at most one visit per frame.
+    ///
+    /// Placing blips needs a visit with a script handler, so a visit without one is passed over
+    /// unless the previous frame went by without finding any.
+    pub fn admits(&self, frame: u32, has_script_handler: impl FnOnce() -> bool) -> bool {
+        if self.is_served(frame) {
+            return false;
+        }
+        let last = self.last_frame.load(Ordering::Acquire);
+        let overdue = last == Self::NONE || frame.wrapping_sub(last as u32) >= 2;
+        if !overdue && !has_script_handler() {
+            return false;
+        }
+        self.last_frame.store(u64::from(frame), Ordering::Release);
+        true
+    }
 }
 
 thread_local! {
@@ -186,6 +239,8 @@ impl OwnedTickHub {
             phone_host_ptr: AtomicUsize::new(0),
             native_phone_ptr: AtomicUsize::new(0),
             slots: [const { OwnedCallbackSlot::empty() }; Self::MAX_SLOTS],
+            frame_gate: FrameGate::new(),
+            frame_count_fn: AtomicUsize::new(0),
         }
     }
 
@@ -268,10 +323,27 @@ impl OwnedTickHub {
     where
         FOrig: FnOnce(usize),
     {
+        self.dispatch_visit_in_frame(proof, now_ms, None, original);
+    }
+
+    /// [`Self::dispatch_visit`], running the callbacks at most once per game `frame`. Without a
+    /// frame number every visit runs them.
+    pub fn dispatch_visit_in_frame<FOrig>(
+        &self,
+        proof: ScriptContextProof,
+        now_ms: u64,
+        frame: Option<u32>,
+        original: FOrig,
+    ) where
+        FOrig: FnOnce(usize),
+    {
         let already_in_dispatch = IN_TICK_DISPATCH.with(|flag| flag.get());
+        let has_script_handler =
+            || GameContext::with_hub(proof.script_thread_addr, self, 0).has_script_handler();
         if !already_in_dispatch
             && !self.failed_open.load(Ordering::Acquire)
             && proof.is_valid()
+            && frame.is_none_or(|f| self.frame_gate.admits(f, has_script_handler))
         {
             IN_TICK_DISPATCH.with(|flag| flag.set(true));
             let _guard = ReentrancyGuard;
@@ -468,6 +540,10 @@ pub(crate) mod win32 {
     const PAGE_READWRITE: u32 = 0x04;
     const PAGE_EXECUTE_READ: u32 = 0x20;
     const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+    /// `mov eax, [frame_count]; ret`, the function behind `MISC::GET_FRAME_COUNT`. The count stands
+    /// still in the Esc menu, so mods pause there too.
+    const RVA_FRAME_COUNT: u32 = 0x03EB_1EF0;
+    const FRAME_COUNT_CODE: [u8; 7] = [0x8B, 0x05, 0x4E, 0xD0, 0xD0, 0x06, 0xC3];
     const WAIT_OBJECT_0: u32 = 0x0000_0000;
     const WAIT_ABANDONED: u32 = 0x0000_0080;
 
@@ -577,6 +653,31 @@ pub(crate) mod win32 {
         }
         let region_end = (info.base_address as usize).saturating_add(info.region_size);
         addr.saturating_add(len) <= region_end
+    }
+
+    /// Splits `start..start + len` into its readable `(address, length)` regions, with one
+    /// `VirtualQuery` per region.
+    pub(crate) fn readable_regions(start: usize, len: usize) -> Vec<(usize, usize)> {
+        let end = start.saturating_add(len);
+        let mut regions = Vec::new();
+        let mut at = start;
+        while at < end {
+            // SAFETY: an all-zero `MemoryBasicInformation` is valid plain data.
+            let mut info: MemoryBasicInformation = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<MemoryBasicInformation>();
+            if unsafe { VirtualQuery(at as *const c_void, &mut info, size) } != size {
+                break;
+            }
+            let region_end = (info.base_address as usize).saturating_add(info.region_size).min(end);
+            if region_end <= at {
+                break;
+            }
+            if info.state == MEM_COMMIT && (info.protect & 0x101) == 0 {
+                regions.push((at, region_end - at));
+            }
+            at = region_end;
+        }
+        regions
     }
 
     /// Allocates a 4 KB read-write page within +/- 1.8 GiB of `target` so a 5-byte `E9 rel32`
@@ -701,7 +802,7 @@ pub(crate) mod win32 {
         out_trampoline: &AtomicUsize,
     ) -> Result<(), HookError> {
         let move_len = expected_prologue.len();
-        if move_len < ABS_JMP_LEN || move_len > 32 {
+        if !(ABS_JMP_LEN..=32).contains(&move_len) {
             return Err(HookError::PatchTooShort);
         }
         if !is_readable(target, move_len) {
@@ -768,6 +869,27 @@ pub(crate) mod win32 {
         let hub_ref = unsafe { &*hub };
         let thread_addr = script_thread as usize;
 
+        let tramp = hub_ref.original_trampoline.load(Ordering::Acquire);
+        let run_original = |t: usize| {
+            if tramp != 0 {
+                // SAFETY: `tramp` points to the executable relocated prologue + jump back.
+                let orig: unsafe extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(tramp) };
+                unsafe { orig(t as *mut c_void) };
+            }
+        };
+
+        let frame_count_fn = hub_ref.frame_count_fn.load(Ordering::Acquire);
+        let frame = (frame_count_fn != 0).then(|| {
+            // SAFETY: the address was stored only after its code matched `FRAME_COUNT_CODE`.
+            let get: unsafe extern "C" fn() -> u32 = unsafe { std::mem::transmute(frame_count_fn) };
+            unsafe { get() }
+        });
+        // Most visits end here, before the comparatively slow memory check below.
+        if frame.is_some_and(|f| hub_ref.frame_gate.is_served(f)) {
+            run_original(thread_addr);
+            return;
+        }
+
         // Validate live 1.0.2.1 scrThread invariants before constructing GameContext:
         // m_vmState (+0x10) == 1 and m_pCurrentFrame (+0x48) >= m_pFrameStackBase (+0x40).
         let (vm_state, frame_stack_valid) = if is_readable(thread_addr, 0x50) {
@@ -787,14 +909,7 @@ pub(crate) mod win32 {
         };
 
         let now_ms = unsafe { GetTickCount64() };
-        let tramp = hub_ref.original_trampoline.load(Ordering::Acquire);
-        hub_ref.dispatch_visit(proof, now_ms, |t| {
-            if tramp != 0 {
-                // SAFETY: `tramp` points to the executable relocated prologue + jump back.
-                let orig: unsafe extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(tramp) };
-                unsafe { orig(t as *mut c_void) };
-            }
-        });
+        hub_ref.dispatch_visit_in_frame(proof, now_ms, frame, run_original);
     }
 
     /// Reads and validates an [`OwnedDetourHeader`] and its [`OwnedTickHub`] at `entry - 64`.
@@ -875,6 +990,12 @@ pub(crate) mod win32 {
                     (*hub_ptr)
                         .image_size
                         .store(image.size_of_image(), Ordering::Release);
+
+                    if let Ok(frame_count) = image.check(RVA_FRAME_COUNT, &FRAME_COUNT_CODE) {
+                        (*hub_ptr)
+                            .frame_count_fn
+                            .store(frame_count.as_ptr() as usize, Ordering::Release);
+                    }
 
                     // 1. Write OwnedDetourHeader at page + 0 (detour_entry - 64).
                     std::ptr::write(

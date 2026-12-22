@@ -86,6 +86,7 @@ impl Ownership {
             .map_err(OwnershipError::Money)?;
 
         let Some(after) = execute_debit(actual_price) else {
+            journal.abort(tx.tx_id);
             return Err(OwnershipError::BankRefused);
         };
         let decision = journal
@@ -133,6 +134,7 @@ impl Ownership {
             )
             .map_err(OwnershipError::Money)?;
         let Some(after) = execute_credit(refund) else {
+            journal.abort(tx.tx_id);
             return Err(OwnershipError::BankRefused);
         };
         let decision = journal

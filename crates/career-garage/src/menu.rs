@@ -219,7 +219,7 @@ impl CareerMenu {
             MenuSection::Showrooms => {
                 let stock = crate::showrooms::Showroom::stock(
                     crate::showrooms::ShowroomId::ViceCityCasinoLot,
-                    crate::showrooms::RealDate { year: 2026, month: 12, day: 21 },
+                    crate::showrooms::RealDate::today(),
                 );
                 let items = stock
                     .iter()

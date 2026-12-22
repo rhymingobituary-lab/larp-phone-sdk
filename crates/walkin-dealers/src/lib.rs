@@ -376,12 +376,15 @@ mod win_entry {
     use larp_native::phone_ui::glass_renderer::PhoneGlassRenderer;
     use larp_native::phone_ui::PhoneScreenSnapshot;
     use larp_native::save::SidecarStore;
-    use larp_native::spawn::{LiveVehicleSpawner, SpawnSubmitResult};
+    use larp_native::spawn::{
+        is_live_vehicle, register_owned_vehicle, vehicles_near, LiveVehicleSpawner, SpawnSubmitResult,
+    };
+    use larp_native::staging::StagedVehicle;
+    use larp_native::story::LiveStory;
     use larp_native::xgamesave_hook::XGameSaveProbe;
 
     const SPAWN_TIMEOUT_MS: i32 = 12_000;
     const DELIVERY_STAGE_RADIUS_M: f32 = 95.0;
-    const DELIVERY_BOARD_CLEAR_RADIUS_M: f32 = 45.0;
 
     struct PendingVehicleSpawn {
         model_hash: u64,
@@ -397,8 +400,36 @@ mod win_entry {
         pos: [f32; 3],
         heading: f32,
         spawn_queued: bool,
-        registered: bool,
-        blip_snapped: bool,
+        vehicle: StagedVehicle,
+    }
+
+    /// Ends the current delivery and removes its map marker.
+    fn end_delivery(st: &mut LiveState) -> Option<DeliveryStage> {
+        st.pending_spawn = None;
+        st.pending_delivery_blip = None;
+        let blip = st.delivery_blip.take();
+        st.pending_remove_blips.extend(blip);
+        st.delivery_stage.take()
+    }
+
+    /// Makes way for a new delivery, telling the player if the last one never arrived.
+    fn replace_delivery(rt: &LiveRuntime, st: &mut LiveState) {
+        if let Some(ds) = end_delivery(st).filter(|ds| ds.vehicle.handle().is_none()) {
+            let msg = format!("{} was not collected. Get it free from My Cars.", ds.display_name);
+            send_notice(rt, st, msg);
+        }
+    }
+
+    /// Posts both a HUD toast and a mobile notification card.
+    fn send_notice(rt: &LiveRuntime, st: &mut LiveState, msg: String) {
+        st.mod_state.last_toast = Some(msg.clone());
+        st.last_toast_sent = Some(msg.clone());
+        let (card_ok, toast_ok) = rt.notifier.map_or((false, false), |n| unsafe {
+            (n.post_mobile_card("Leonida Super Autos", &msg, 6.5), n.post_toast(&msg, 6.5))
+        });
+        rt.logger.info(&format!(
+            "Leonida Super Autos notice: {msg} (card_ok={card_ok} toast_ok={toast_ok})"
+        ));
     }
 
     struct LiveState {
@@ -429,6 +460,7 @@ mod win_entry {
         bank: Option<LiveBank>,
         notifier: Option<LiveNotifier>,
         spawner: Option<LiveVehicleSpawner>,
+        story: Option<LiveStory>,
         native_phone: Option<&'static SharedNativePhone>,
         logger: ModLogger,
         state: Mutex<LiveState>,
@@ -474,10 +506,10 @@ mod win_entry {
             Ok(NativeValue::Int(t)) => t,
             _ => 0,
         };
-        let bank_balance = rt
+        let bank_read = rt
             .bank
-            .and_then(|b| unsafe { b.read_bank_balance() })
-            .unwrap_or(0);
+            .and_then(|b| unsafe { b.read_bank_balance() });
+        let bank_balance = bank_read.unwrap_or(0);
 
         if !st.logged_first_tick && in_world {
             st.logged_first_tick = true;
@@ -544,7 +576,8 @@ mod win_entry {
         if in_world && is_playing && !is_dead && st.delivery_stage.is_some() {
             let mut spawn_now: Option<PendingVehicleSpawn> = None;
             let mut snap_blip_to: Option<[f32; 3]> = None;
-            let mut clear_stage = false;
+            let mut boarded = false;
+            let mut lost = false;
             if let Some(ref mut ds) = st.delivery_stage {
                 let dx = player_pos.x - ds.pos[0];
                 let dy = player_pos.y - ds.pos[1];
@@ -564,63 +597,38 @@ mod win_entry {
                     ));
                 }
 
-                if ds.spawn_queued && dist2d <= DELIVERY_STAGE_RADIUS_M && (!ds.registered || !ds.blip_snapped) {
-                    if let Ok(NativeValue::Handle(veh)) = ctx.call(
-                        &rt.registry,
-                        hashes::GET_CLOSEST_VEHICLE,
-                        &[
-                            NativeValue::Vec3(ds.pos),
-                            NativeValue::Float(30.0),
-                            NativeValue::U64(ds.model_hash),
-                            NativeValue::Int(70),
-                        ],
-                    ) {
-                        if veh.is_valid() {
-                            if !ds.registered {
-                                let ok = larp_native::spawn::register_owned_vehicle(
-                                    ctx,
-                                    &rt.registry,
-                                    veh,
-                                );
-                                ds.registered = true;
-                                rt.logger.info(&format!(
-                                    "registered purchased {} at {} (owned+not_stolen+tracked={})",
-                                    ds.display_name, ds.dealer_name, ok
-                                ));
-                            }
-                            if !ds.blip_snapped {
-                                if let Ok(NativeValue::Vec3(vpos)) = ctx.call(
-                                    &rt.registry,
-                                    hashes::GET_ENTITY_COORDS,
-                                    &[NativeValue::Handle(veh), NativeValue::Bool(true)],
-                                ) {
-                                    ds.blip_snapped = true;
-                                    snap_blip_to = Some(vpos);
-                                }
-                            }
+                if ds.vehicle.is_searching() {
+                    let found = vehicles_near(ctx, &rt.registry, ds.pos, ds.model_hash)
+                        .into_iter()
+                        .find(|&veh| ds.vehicle.found(veh, now_ms));
+                    if let Some(veh) = found {
+                        let ok = register_owned_vehicle(ctx, &rt.registry, veh);
+                        rt.logger.info(&format!(
+                            "registered {} at {} (owned+not_stolen+tracked={ok})",
+                            ds.display_name, ds.dealer_name
+                        ));
+                        if let Ok(NativeValue::Vec3(vpos)) = ctx.call(
+                            &rt.registry,
+                            hashes::GET_ENTITY_COORDS,
+                            &[NativeValue::Handle(veh), NativeValue::Bool(true)],
+                        ) {
+                            snap_blip_to = Some(vpos);
                         }
+                    } else {
+                        ds.vehicle.gave_up(now_ms);
                     }
                 }
-
-                if ds.registered && dist2d <= DELIVERY_BOARD_CLEAR_RADIUS_M {
-                    if let Ok(NativeValue::Handle(cur_veh)) = ctx.call(
-                        &rt.registry,
-                        hashes::GET_VEHICLE_PED_IS_IN,
-                        &[NativeValue::Handle(ped_handle), NativeValue::Bool(false)],
-                    ) {
-                        if cur_veh.is_valid() {
-                            if let Ok(NativeValue::U64(cur_model)) = ctx.call(
-                                &rt.registry,
-                                hashes::GET_ENTITY_MODEL,
-                                &[NativeValue::Handle(cur_veh)],
-                            ) {
-                                if cur_model == ds.model_hash {
-                                    clear_stage = true;
-                                }
-                            }
-                        }
-                    }
+                if let Some(veh) = ds.vehicle.handle() {
+                    let exists = is_live_vehicle(ctx, &rt.registry, veh, ds.model_hash);
+                    ds.vehicle.settled(now_ms, exists);
+                    boarded = exists
+                        && ctx.call(
+                            &rt.registry,
+                            hashes::GET_VEHICLE_PED_IS_IN,
+                            &[NativeValue::Handle(ped_handle), NativeValue::Bool(false)],
+                        ) == Ok(NativeValue::Handle(veh));
                 }
+                lost = ds.vehicle == StagedVehicle::Lost;
             }
             if let Some(req) = spawn_now {
                 st.pending_spawn = Some(req);
@@ -628,28 +636,30 @@ mod win_entry {
             if let Some(vpos) = snap_blip_to {
                 st.pending_delivery_blip = Some(vpos);
             }
-            if clear_stage {
-                st.delivery_stage = None;
-                st.pending_delivery_blip = None;
-                if let Some(old) = st.delivery_blip.take() {
-                    if ctx.has_script_handler() {
-                        larp_native::gps::remove_blip(ctx, &rt.registry, old);
-                    } else {
-                        st.pending_remove_blips.push(old);
-                    }
+            if boarded {
+                rt.logger.info("player boarded their delivered vehicle");
+                end_delivery(&mut st);
+            } else if lost {
+                if let Some(ds) = end_delivery(&mut st) {
+                    let msg = format!("{} could not be delivered. Get it free from My Cars.", ds.display_name);
+                    send_notice(rt, &mut st, msg);
                 }
-                rt.logger.info("player boarded purchased vehicle; cleared showroom pickup blip");
             }
         }
 
         // Drive any pending async vehicle spawn (REQUEST_MODEL -> HAS_MODEL_LOADED -> submit).
         if let (Some(spawner), Some(req)) = (rt.spawner, st.pending_spawn.take()) {
+            // Seen before submitting, so it cannot be the vehicle this request creates.
+            let already_there = vehicles_near(ctx, &rt.registry, req.pos, req.model_hash);
             match unsafe { spawner.try_spawn(ctx, &rt.registry, req.model_hash, req.pos, req.heading, None) } {
                 SpawnSubmitResult::Queued(id) => {
                     rt.logger.info(&format!(
                         "spawned purchased vehicle model={:#x} queue_id={} at ({:.1},{:.1},{:.1})",
                         req.model_hash, id, req.pos[0], req.pos[1], req.pos[2]
                     ));
+                    if let Some(ds) = st.delivery_stage.as_mut() {
+                        ds.vehicle.spawned(now_ms, already_there);
+                    }
                 }
                 SpawnSubmitResult::StreamingModel | SpawnSubmitResult::QueueBusy
                     if now_ms < req.deadline_ms =>
@@ -658,9 +668,19 @@ mod win_entry {
                 }
                 other => {
                     rt.logger.warn(&format!("vehicle spawn ended: {other:?}"));
+                    if let Some(ds) = st.delivery_stage.as_mut() {
+                        ds.vehicle.spawn_failed();
+                    }
                 }
             }
         }
+
+        let mission_active = rt.story.is_some_and(|s| s.mission_active());
+        // Never charge for a vehicle that cannot be delivered, or against an unreadable balance.
+        let can_deliver = rt.spawner.is_some() && bank_read.is_some();
+        // One delivery at a time: two new vehicles of one model could not be told apart.
+        let delivery_busy = st.pending_spawn.is_some()
+            || st.delivery_stage.as_ref().is_some_and(|ds| ds.vehicle.is_searching());
 
         // Probe nearest parked vehicle when inside a dealership radius.
         let mut observed_buf = Vec::new();
@@ -731,7 +751,11 @@ mod win_entry {
                 st.arbiter.release_focus(ModNamespace::WalkInDealers);
                 np.set_app_open(ModNamespace::WalkInDealers, false);
             } else if np.poll_launch(ModNamespace::WalkInDealers) {
-                if st.arbiter.acquire_focus(ModNamespace::WalkInDealers) {
+                if mission_active {
+                    np.set_app_open(ModNamespace::WalkInDealers, false);
+                    let msg = UiState::error_toast(&BuyError::MissionActive, Language::En);
+                    send_notice(rt, &mut st, msg);
+                } else if st.arbiter.acquire_focus(ModNamespace::WalkInDealers) {
                     let nearest = st
                         .mod_state
                         .catalog
@@ -774,25 +798,6 @@ mod win_entry {
             _ => 0.0,
         };
 
-        // Helper closure for posting both a HUD toast and a mobile notification card.
-        let send_notice = |rt: &LiveRuntime, st: &mut LiveState, msg: String| {
-            st.mod_state.last_toast = Some(msg.clone());
-            st.last_toast_sent = Some(msg.clone());
-            let (card_ok, toast_ok) = if let Some(n) = rt.notifier {
-                unsafe {
-                    (
-                        n.post_mobile_card("Leonida Super Autos", &msg, 6.5),
-                        n.post_toast(&msg, 6.5),
-                    )
-                }
-            } else {
-                (false, false)
-            };
-            rt.logger.info(&format!(
-                "Leonida Super Autos notice: {msg} (card_ok={card_ok} toast_ok={toast_ok})"
-            ));
-        };
-
         // Handle 3-tab navigation (Catalog | My Cars | Dealers) & 2-option Delivery Picker.
         let mut custom_panel: Option<larp_native::ui::UiPanel> = None;
         let mut picker_report: Option<TickReport> = None;
@@ -833,9 +838,9 @@ mod win_entry {
                             &dealer_loc,
                             mode,
                             BankBalance(bank_balance),
-                            !is_playing || is_dead,
-                            true,
-                            true,
+                            !is_playing || is_dead || mission_active,
+                            can_deliver,
+                            !delivery_busy,
                             |amount| {
                                 let b = bank_ref?;
                                 unsafe { b.apply_bank_delta(-(amount as i64)) }
@@ -949,16 +954,18 @@ mod win_entry {
                             || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Space)
                             || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA))
                     {
-                        if let Some(car) = cars.get(st.fleet_selected.min(cars.len() - 1)) {
+                        if rt.spawner.is_none() {
+                            send_notice(rt, &mut st, "Vehicle delivery is not available on this game build.".into());
+                        } else if delivery_busy {
+                            send_notice(rt, &mut st, "Your last delivery is still on its way.".into());
+                        } else if let Some(car) = cars.get(st.fleet_selected.min(cars.len() - 1)) {
                             let (spot, spot_hdg) = larp_native::gps::find_out_of_sight_delivery_spot(
                                 ctx,
                                 &rt.registry,
                                 [player_pos.x, player_pos.y, player_pos.z],
                                 player_heading,
                             );
-                            if let Some(old) = st.delivery_blip.take() {
-                                st.pending_remove_blips.push(old);
-                            }
+                            replace_delivery(rt, &mut st);
                             st.pending_delivery_blip = Some(spot);
                             st.delivery_stage = Some(DeliveryStage {
                                 model_hash: car.model_hash,
@@ -967,8 +974,7 @@ mod win_entry {
                                 pos: spot,
                                 heading: spot_hdg,
                                 spawn_queued: true,
-                                registered: false,
-                                blip_snapped: false,
+                                vehicle: StagedVehicle::default(),
                             });
                             st.pending_spawn = Some(PendingVehicleSpawn {
                                 model_hash: car.model_hash,
@@ -1099,9 +1105,9 @@ mod win_entry {
                 player_pos,
                 &observed_buf,
                 BankBalance(bank_balance),
-                !is_playing || is_dead,
-                true,
-                true,
+                !is_playing || is_dead || mission_active,
+                can_deliver,
+                !delivery_busy,
                 |amount| {
                     let b = bank_ref?;
                     unsafe { b.apply_bank_delta(-(amount as i64)) }
@@ -1121,9 +1127,7 @@ mod win_entry {
         }
         if let Some(delivery) = report.delivery {
             let _ = st.mod_state.fleet.save(&st.store, save_id, save_id);
-            if let Some(old) = st.delivery_blip.take() {
-                st.pending_remove_blips.push(old);
-            }
+            replace_delivery(rt, &mut st);
             match delivery.delivery_mode {
                 DeliveryMode::DeliverLocally => {
                     let (spot, spot_hdg) = larp_native::gps::find_out_of_sight_delivery_spot(
@@ -1140,8 +1144,7 @@ mod win_entry {
                         pos: spot,
                         heading: spot_hdg,
                         spawn_queued: true,
-                        registered: false,
-                        blip_snapped: false,
+                        vehicle: StagedVehicle::default(),
                     });
                     st.pending_spawn = Some(PendingVehicleSpawn {
                         model_hash: delivery.model_hash,
@@ -1173,8 +1176,7 @@ mod win_entry {
                         pos: dpos,
                         heading: delivery.spawn_heading,
                         spawn_queued: spawn_immediately,
-                        registered: false,
-                        blip_snapped: false,
+                        vehicle: StagedVehicle::default(),
                     });
                     if spawn_immediately {
                         st.pending_spawn = Some(PendingVehicleSpawn {
@@ -1282,6 +1284,7 @@ mod win_entry {
             bank,
             notifier,
             spawner,
+            story: LiveStory::bind(&image),
             native_phone,
             logger,
             state: Mutex::new(LiveState {

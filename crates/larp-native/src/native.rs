@@ -15,7 +15,7 @@ pub const MAX_NATIVE_ARGS: usize = 32;
 /// returns written via AVX2 vector stores.
 pub const RESULT_SCRATCH_QWORDS: usize = 16;
 
-/// Verified 1.0.2.1 native hashes for the initial standalone mod runtime slice.
+/// Verified 1.0.2.1 native hashes used by the mods.
 pub mod hashes {
     pub const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
     pub const IS_PLAYER_CONTROL_ON: u64 = 0xBF30_72E0_CFFA_E89E;
@@ -59,6 +59,11 @@ pub mod hashes {
     pub const SET_VEHICLE_TRACKED_FOR_PLAYER: u64 = 0x965B_AB90_1B3D_392E;
     pub const GET_CLOSEST_VEHICLE_NODE_WITH_HEADING: u64 = 0x34DB_CCAB_DC30_02B3;
     pub const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
+    pub const SET_ENTITY_AS_NO_LONGER_NEEDED: u64 = 0xE9D4_698B_B68E_2D07;
+    pub const GET_CLOCK_DAY_OF_MONTH: u64 = 0x3ABB_7F5A_20D0_2869;
+    pub const GET_CLOCK_MONTH: u64 = 0x8615_4E53_D2BB_1703;
+    pub const GET_CLOCK_YEAR: u64 = 0x73B5_B745_1EC9_235D;
+    pub const GET_PED_NEARBY_PEDS: u64 = 0x8173_B594_DC07_0A03;
 }
 
 /// 16-byte GTA VI 1.0.2.1 entity handle (2 qword slots in `Gta6NativeCallCtx`).
@@ -225,7 +230,7 @@ pub struct AlignedResult(pub [u64; RESULT_SCRATCH_QWORDS]);
 /// Function pointer type of a GTA VI 1.0.2.1 native handler.
 pub type NativeHandlerFn = unsafe extern "C" fn(*mut Gta6NativeCallCtx);
 
-/// Verified 1.0.2.1 native specifications for the initial walk-in dealership slice.
+/// Verified 1.0.2.1 native specifications used by the mods.
 /// Every RVA and 8-byte prologue below was verified against local `game_scarlett_master.exe`
 /// (SHA-256 `e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993`).
 pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
@@ -563,6 +568,46 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         rva: 0x03C1_2F00,
         expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
         arg_slots: 4, // 16-byte Entity Handle (2) + bool scriptHostObject (1) + bool grabFromOtherScript (1)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_CLOCK_DAY_OF_MONTH,
+        name: "CLOCK::GET_CLOCK_DAY_OF_MONTH",
+        rva: 0x03CD_0D70,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 0,
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_CLOCK_MONTH,
+        name: "CLOCK::GET_CLOCK_MONTH",
+        rva: 0x03CD_0EB0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 0, // returns 0..=11
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_CLOCK_YEAR,
+        name: "CLOCK::GET_CLOCK_YEAR",
+        rva: 0x03CD_0F50,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 0,
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::SET_ENTITY_AS_NO_LONGER_NEEDED,
+        name: "ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED",
+        rva: 0x03C1_3010,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1, // pointer to a 16-byte Handle
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_PED_NEARBY_PEDS,
+        name: "PED::GET_PED_NEARBY_PEDS",
+        rva: 0x04BC_B640,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 4, // Handle (2) + pointer to array pointer (1) + i32 (1)
         return_kind: ReturnKind::Void,
     },
 ];

@@ -1,4 +1,4 @@
-use larp_career_garage::staging::{StagedVehicle, FIND_TIMEOUT_MS, SETTLE_MS};
+use larp_native::staging::{StagedVehicle, FIND_TIMEOUT_MS, SETTLE_MS};
 use larp_native::native::EntityHandle;
 
 const TAXI: EntityHandle = EntityHandle([0x10, 0x1]);
@@ -104,4 +104,15 @@ fn reloading_a_save_abandons_the_search_instead_of_adopting_a_later_vehicle() {
     // The game timer restarts from a lower value on reload.
     assert!(staged.gave_up(5_000));
     assert!(!staged.found(OTHER_TAXI, 5_001));
+}
+
+#[test]
+fn every_vehicle_that_already_stood_there_is_ignored() {
+    let new_taxi = EntityHandle([77, 1]);
+    let mut staged = StagedVehicle::default();
+    staged.spawned(0, vec![TAXI, OTHER_TAXI]);
+    assert!(!staged.found(TAXI, 1));
+    assert!(!staged.found(OTHER_TAXI, 1));
+    assert!(staged.found(new_taxi, 1));
+    assert_eq!(staged.handle(), Some(new_taxi));
 }

@@ -423,7 +423,7 @@ pub mod win_terminal {
             }
         }
 
-        fn to_opaque_rgba(&mut self) -> &[u8] {
+        fn opaque_rgba(&mut self) -> &[u8] {
             let src = unsafe { std::slice::from_raw_parts(self.bits, PHONE_W * PHONE_H * 4) };
             let dst = &mut self.rgba_scratch;
             for i in 0..(PHONE_W * PHONE_H) {
@@ -463,7 +463,7 @@ pub mod win_terminal {
                     DT_CENTER,
                 );
             }
-            self.to_opaque_rgba()
+            self.opaque_rgba()
         }
 
         pub fn render_screen(&mut self, screen: &TerminalScreen) -> &[u8] {
@@ -582,7 +582,7 @@ pub mod win_terminal {
                     DT_CENTER,
                 );
             }
-            self.to_opaque_rgba()
+            self.opaque_rgba()
         }
     }
 }
