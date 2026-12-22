@@ -1,0 +1,19 @@
+[package]
+name = "larp-native"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Build-time static native adapter for standalone LarpCity 1.2.6 / GTA VI 1.0.2.1 mods"
+
+[lib]
+name = "larp_native"
+path = "src/lib.rs"
+
+[[example]]
+name = "passive_probe"
+crate-type = ["cdylib"]
+
+[dependencies]
+
+[lints]
+workspace = true

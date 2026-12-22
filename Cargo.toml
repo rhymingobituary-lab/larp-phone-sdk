@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/larp-native",
+    "crates/larp-phone-host",
+    "crates/walkin-dealers",
+    "crates/rent-businesses",
+    "crates/career-garage",
+    "crates/homes",
+    "crates/police-response",
+    "crates/h4x0rsrus",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = "warn"

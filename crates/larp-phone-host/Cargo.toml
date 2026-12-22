@@ -1,0 +1,15 @@
+[package]
+name = "larp-phone-host"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "larp_phone_host"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+larp-native = { path = "../larp-native" }
+
+[lints]
+workspace = true

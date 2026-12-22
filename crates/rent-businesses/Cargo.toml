@@ -1,0 +1,17 @@
+[package]
+name = "rent-businesses"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Standalone LarpCity property ownership, daily rent, and gang takeovers DLL for GTA VI 1.0.2.1"
+
+[lib]
+name = "larp_rent_businesses"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+larp-native = { path = "../larp-native" }
+
+[lints]
+workspace = true

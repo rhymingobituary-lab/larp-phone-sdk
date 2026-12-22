@@ -1,0 +1,1313 @@
+//! Standalone LarpCity walk-in vehicle dealerships mod (`larp_walkin_dealers.dll`).
+//!
+//! Statically links `larp-native`; requires no VISE, no VIper, and no shared runtime DLL.
+
+pub mod catalog;
+pub mod garage;
+pub mod map;
+pub mod purchase;
+pub mod stands;
+pub mod ui;
+
+#[cfg(windows)]
+use larp_native::image::GameImage;
+use larp_native::input::{InputArbiter, InputSnapshot, KeyCode};
+use larp_native::money::MoneyJournal;
+#[cfg(windows)]
+use larp_native::native::{NativeRegistry, DEALERSHIP_SLICE_NATIVES};
+use larp_native::save::SaveIdentity;
+#[cfg(windows)]
+use larp_native::tick::TickRegistration;
+use larp_native::tick::GameContext;
+use larp_native::ui::{ModNamespace, UiFrame};
+
+use crate::catalog::{DealerCatalog, DealerId, DealerKind, Point, VehicleClass};
+use crate::garage::OwnedFleet;
+use crate::map::MapMarkers;
+use crate::purchase::{BankBalance, BuyError, Delivery, DeliveryMode, Purchase};
+use crate::stands::{ObservedVehicle, StandScan};
+use crate::ui::{Language, UiState};
+
+/// Complete state of the standalone walk-in dealerships mod.
+pub struct DealersMod {
+    pub catalog: DealerCatalog,
+    pub fleet: OwnedFleet,
+    pub journal: MoneyJournal,
+    pub markers: MapMarkers,
+    pub language: Language,
+    catalog_open_at: Option<DealerId>,
+    selected_index: usize,
+    filter_class: Option<VehicleClass>,
+    last_toast: Option<String>,
+}
+
+/// Result of running one tick of [`DealersMod`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TickReport {
+    pub ui: UiFrame,
+    pub delivery: Option<Delivery>,
+    pub error: Option<BuyError>,
+}
+
+impl DealersMod {
+    pub fn new(language: Language) -> Self {
+        Self {
+            catalog: DealerCatalog::default_leonida(),
+            fleet: OwnedFleet::new(),
+            journal: MoneyJournal::new(ModNamespace::WalkInDealers),
+            markers: MapMarkers::new(),
+            language,
+            catalog_open_at: None,
+            selected_index: 0,
+            filter_class: None,
+            last_toast: None,
+        }
+    }
+
+    pub fn is_catalog_open(&self) -> bool {
+        self.catalog_open_at.is_some()
+    }
+
+    /// Processes one validated script tick, consuming at most one purchase keypress per frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick<FDebit, FSpawn>(
+        &mut self,
+        _ctx: GameContext,
+        input: &mut InputSnapshot,
+        arbiter: &mut InputArbiter,
+        save_id: SaveIdentity,
+        player_pos: Point,
+        observed_vehicles: &[ObservedVehicle],
+        balance: BankBalance,
+        mission_active: bool,
+        model_loaded: bool,
+        delivery_clear: bool,
+        execute_debit: FDebit,
+        spawn_vehicle: FSpawn,
+    ) -> TickReport
+    where
+        FDebit: FnOnce(u64) -> Option<u64>,
+        FSpawn: FnOnce(u64, Point, f32) -> Option<i32>,
+    {
+        arbiter.apply_to(input);
+
+        if mission_active && self.catalog_open_at.is_some() {
+            self.catalog_open_at = None;
+            arbiter.release_focus(ModNamespace::WalkInDealers);
+        }
+
+        // Handle open catalog panel first.
+        if let Some(dealer_id) = self.catalog_open_at {
+            let Some(dealer) = self.catalog.dealer(dealer_id).copied() else {
+                self.catalog_open_at = None;
+                arbiter.release_focus(ModNamespace::WalkInDealers);
+                return TickReport {
+                    ui: UiFrame::empty(),
+                    delivery: None,
+                    error: None,
+                };
+            };
+
+            let offers = self.catalog.filter(None, self.filter_class);
+            if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Back)
+                || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadCancelB)
+            {
+                self.catalog_open_at = None;
+                arbiter.release_focus(ModNamespace::WalkInDealers);
+                return TickReport {
+                    ui: UiFrame::empty(),
+                    delivery: None,
+                    error: None,
+                };
+            }
+
+            if !offers.is_empty() {
+                if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Down)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadDown)
+                {
+                    self.selected_index = (self.selected_index + 1) % offers.len();
+                } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Up)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadUp)
+                {
+                    self.selected_index = self
+                        .selected_index
+                        .checked_sub(1)
+                        .unwrap_or(offers.len() - 1);
+                }
+
+                let confirm = input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Enter)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Space)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA);
+                if confirm {
+                    let offer = offers[self.selected_index.min(offers.len() - 1)];
+                    return self.execute_purchase(
+                        save_id,
+                        offer,
+                        &dealer,
+                        balance,
+                        mission_active,
+                        model_loaded,
+                        delivery_clear,
+                        execute_debit,
+                        spawn_vehicle,
+                    );
+                }
+            }
+
+            let mut frame =
+                UiState::present_catalog(&dealer, &offers, self.selected_index, self.language);
+            if let Some(toast) = &self.last_toast {
+                frame.set_toast(ModNamespace::WalkInDealers, toast.clone());
+            }
+            return TickReport {
+                ui: frame,
+                delivery: None,
+                error: None,
+            };
+        }
+
+        // Not in catalog: check nearby dealerships.
+        let nearby = self.catalog.nearby(player_pos, 32.0);
+        let Some(&dealer_id) = nearby.first() else {
+            return TickReport {
+                ui: UiFrame::empty(),
+                delivery: None,
+                error: None,
+            };
+        };
+        let Some(dealer) = self.catalog.dealer(dealer_id).copied() else {
+            return TickReport {
+                ui: UiFrame::empty(),
+                delivery: None,
+                error: None,
+            };
+        };
+
+        // 1. Walk-in stand scan for stationary display vehicle.
+        if matches!(dealer.kind, DealerKind::WalkInStand | DealerKind::Both) {
+            if let Some(selected) =
+                StandScan::select(&self.catalog, &dealer, player_pos, observed_vehicles)
+            {
+                let mut frame =
+                    UiState::present_stand_prompt(&dealer, &selected.offer, self.language);
+                let confirm = input
+                    .consume_pressed(ModNamespace::WalkInDealers, KeyCode::InteractE)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Enter)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA);
+                if confirm {
+                    return self.execute_purchase(
+                        save_id,
+                        selected.offer,
+                        &dealer,
+                        balance,
+                        mission_active,
+                        model_loaded,
+                        delivery_clear,
+                        execute_debit,
+                        spawn_vehicle,
+                    );
+                }
+                if let Some(toast) = &self.last_toast {
+                    frame.set_toast(ModNamespace::WalkInDealers, toast.clone());
+                }
+                return TickReport {
+                    ui: frame,
+                    delivery: None,
+                    error: None,
+                };
+            }
+        }
+
+        // 2. Catalog desk trigger when standing inside a catalog-enabled dealer.
+        if matches!(dealer.kind, DealerKind::CatalogDesk | DealerKind::Both)
+            && player_pos.distance_to(dealer.center) <= 6.0
+        {
+            if (input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::InteractE)
+                || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA))
+                && arbiter.acquire_focus(ModNamespace::WalkInDealers)
+            {
+                self.catalog_open_at = Some(dealer.id);
+                self.selected_index = 0;
+                let offers = self.catalog.filter(None, self.filter_class);
+                return TickReport {
+                    ui: UiState::present_catalog(&dealer, &offers, 0, self.language),
+                    delivery: None,
+                    error: None,
+                };
+            }
+            let mut frame = UiFrame::empty();
+            let prompt = match self.language {
+                Language::En => format!("{} — Press E to open vehicle catalog", dealer.name_en),
+                Language::De => format!("{} — E druecken fuer Fahrzeugkatalog", dealer.name_de),
+            };
+            frame.push_prompt(ModNamespace::WalkInDealers, prompt);
+            return TickReport {
+                ui: frame,
+                delivery: None,
+                error: None,
+            };
+        }
+
+        TickReport {
+            ui: UiFrame::empty(),
+            delivery: None,
+            error: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_purchase<FDebit, FSpawn>(
+        &mut self,
+        save_id: SaveIdentity,
+        offer: catalog::ModelOffer,
+        dealer: &catalog::DealerLocation,
+        balance: BankBalance,
+        mission_active: bool,
+        model_loaded: bool,
+        delivery_clear: bool,
+        execute_debit: FDebit,
+        spawn_vehicle: FSpawn,
+    ) -> TickReport
+    where
+        FDebit: FnOnce(u64) -> Option<u64>,
+        FSpawn: FnOnce(u64, Point, f32) -> Option<i32>,
+    {
+        self.execute_purchase_with_mode(
+            save_id,
+            offer,
+            dealer,
+            DeliveryMode::DeliverLocally,
+            balance,
+            mission_active,
+            model_loaded,
+            delivery_clear,
+            execute_debit,
+            spawn_vehicle,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_purchase_with_mode<FDebit, FSpawn>(
+        &mut self,
+        save_id: SaveIdentity,
+        offer: catalog::ModelOffer,
+        dealer: &catalog::DealerLocation,
+        delivery_mode: DeliveryMode,
+        balance: BankBalance,
+        mission_active: bool,
+        model_loaded: bool,
+        delivery_clear: bool,
+        execute_debit: FDebit,
+        spawn_vehicle: FSpawn,
+    ) -> TickReport
+    where
+        FDebit: FnOnce(u64) -> Option<u64>,
+        FSpawn: FnOnce(u64, Point, f32) -> Option<i32>,
+    {
+        let pending = match Purchase::begin_with_mode(
+            &mut self.journal,
+            save_id,
+            offer,
+            dealer,
+            delivery_mode,
+            balance,
+            mission_active,
+            model_loaded,
+            delivery_clear,
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                let msg = UiState::error_toast(&err, self.language);
+                self.last_toast = Some(msg.clone());
+                let mut ui = UiFrame::empty();
+                ui.set_toast(ModNamespace::WalkInDealers, msg);
+                return TickReport {
+                    ui,
+                    delivery: None,
+                    error: Some(err),
+                };
+            }
+        };
+
+        match pending.commit(&mut self.journal, save_id, execute_debit, spawn_vehicle) {
+            Ok(delivery) => {
+                self.fleet.record_purchase(offer, delivery.paid_price);
+                let msg = UiState::delivery_toast_for_mode(
+                    delivery.display_name,
+                    delivery.dealer_name,
+                    delivery.delivery_mode,
+                    self.language,
+                );
+                self.last_toast = Some(msg.clone());
+                let mut ui = UiFrame::empty();
+                ui.set_toast(ModNamespace::WalkInDealers, msg);
+                TickReport {
+                    ui,
+                    delivery: Some(delivery),
+                    error: None,
+                }
+            }
+            Err(err) => {
+                let msg = UiState::error_toast(&err, self.language);
+                self.last_toast = Some(msg.clone());
+                let mut ui = UiFrame::empty();
+                ui.set_toast(ModNamespace::WalkInDealers, msg);
+                TickReport {
+                    ui,
+                    delivery: None,
+                    error: Some(err),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win_entry {
+    use std::sync::{Mutex, OnceLock};
+
+    use super::*;
+    use larp_native::bank::LiveBank;
+    use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker};
+    use larp_native::log::ModLogger;
+    use larp_native::native::{hashes, NativeValue};
+    use larp_native::native_phone::SharedNativePhone;
+    use larp_native::notify::LiveNotifier;
+    use larp_native::phone_ui::glass_renderer::PhoneGlassRenderer;
+    use larp_native::phone_ui::PhoneScreenSnapshot;
+    use larp_native::save::SidecarStore;
+    use larp_native::spawn::{LiveVehicleSpawner, SpawnSubmitResult};
+    use larp_native::xgamesave_hook::XGameSaveProbe;
+
+    const SPAWN_TIMEOUT_MS: i32 = 12_000;
+    const DELIVERY_STAGE_RADIUS_M: f32 = 95.0;
+    const DELIVERY_BOARD_CLEAR_RADIUS_M: f32 = 45.0;
+
+    struct PendingVehicleSpawn {
+        model_hash: u64,
+        pos: [f32; 3],
+        heading: f32,
+        deadline_ms: i32,
+    }
+
+    struct DeliveryStage {
+        model_hash: u64,
+        display_name: String,
+        dealer_name: String,
+        pos: [f32; 3],
+        heading: f32,
+        spawn_queued: bool,
+        registered: bool,
+        blip_snapped: bool,
+    }
+
+    struct LiveState {
+        mod_state: DealersMod,
+        tracker: InputTracker,
+        arbiter: InputArbiter,
+        glass: PhoneGlassRenderer,
+        opened_from_phone: bool,
+        /// 0 = Catalog, 1 = My Cars, 2 = Dealers
+        phone_tab: usize,
+        fleet_selected: usize,
+        dealer_selected: usize,
+        delivery_choice_offer: Option<crate::catalog::ModelOffer>,
+        delivery_choice_idx: usize,
+        last_toast_sent: Option<String>,
+        logged_first_tick: bool,
+        blips_placed: bool,
+        pending_spawn: Option<PendingVehicleSpawn>,
+        delivery_stage: Option<DeliveryStage>,
+        delivery_blip: Option<i32>,
+        pending_delivery_blip: Option<[f32; 3]>,
+        pending_remove_blips: Vec<i32>,
+        store: SidecarStore,
+    }
+
+    struct LiveRuntime {
+        registry: NativeRegistry,
+        bank: Option<LiveBank>,
+        notifier: Option<LiveNotifier>,
+        spawner: Option<LiveVehicleSpawner>,
+        native_phone: Option<&'static SharedNativePhone>,
+        logger: ModLogger,
+        state: Mutex<LiveState>,
+        _tick: TickRegistration,
+    }
+
+    // SAFETY: Protected by `Mutex` / immutable after `OnceLock` publication.
+    unsafe impl Sync for LiveRuntime {}
+    unsafe impl Send for LiveRuntime {}
+
+    static LIVE_RUNTIME: OnceLock<LiveRuntime> = OnceLock::new();
+
+    fn on_live_script_tick(ctx: GameContext) {
+        let Some(rt) = LIVE_RUNTIME.get() else {
+            return;
+        };
+        let Ok(mut st) = rt.state.try_lock() else {
+            return;
+        };
+
+        let ped_handle = match ctx.call(&rt.registry, hashes::PLAYER_PED_ID, &[]) {
+            Ok(NativeValue::Handle(h)) if h.is_valid() => h,
+            _ => return,
+        };
+        let player_pos = match ctx.call(
+            &rt.registry,
+            hashes::GET_ENTITY_COORDS,
+            &[NativeValue::Handle(ped_handle), NativeValue::Bool(true)],
+        ) {
+            Ok(NativeValue::Vec3([x, y, z])) => Point::new(x, y, z),
+            _ => return,
+        };
+        let in_world = player_pos.x.abs() > 0.01 || player_pos.y.abs() > 0.01 || player_pos.z.abs() > 0.01;
+        let is_playing = matches!(
+            ctx.call(&rt.registry, hashes::IS_PLAYER_PLAYING, &[NativeValue::Int(0)]),
+            Ok(NativeValue::Bool(true))
+        );
+        let is_dead = matches!(
+            ctx.call(&rt.registry, hashes::IS_PLAYER_DEAD, &[NativeValue::Int(0)]),
+            Ok(NativeValue::Bool(true))
+        );
+        let now_ms = match ctx.call(&rt.registry, hashes::GET_GAME_TIMER, &[]) {
+            Ok(NativeValue::Int(t)) => t,
+            _ => 0,
+        };
+        let bank_balance = rt
+            .bank
+            .and_then(|b| unsafe { b.read_bank_balance() })
+            .unwrap_or(0);
+
+        if !st.logged_first_tick && in_world {
+            st.logged_first_tick = true;
+            let wallet = rt
+                .bank
+                .and_then(|b| unsafe { b.read_wallet_balance() })
+                .unwrap_or(0);
+            rt.logger.info(&format!(
+                "first live world tick #{}: pos=({:.1},{:.1},{:.1}) playing={} bank=${} wallet=${} spawner_ok={}",
+                ctx.tick_number(),
+                player_pos.x,
+                player_pos.y,
+                player_pos.z,
+                is_playing,
+                bank_balance,
+                wallet,
+                rt.spawner.is_some()
+            ));
+        }
+
+        // Place clean pause-map dealership icons (BLIP_STYLE_SAFEHOUSE + BLIP_CAR sprite)
+        // without permanent HUD route/waypoint clutter.
+        if in_world && is_playing && now_ms > 5_000 && ctx.has_script_handler() && !st.blips_placed {
+            st.blips_placed = true;
+            let ms = &mut st.mod_state;
+            let added = ms.markers.ensure_all(&ms.catalog, |pos, _sprite| {
+                larp_native::gps::add_map_icon_blip(
+                    ctx,
+                    &rt.registry,
+                    [pos.x, pos.y, pos.z],
+                    Some(larp_native::gps::BLIP_SPRITE_CAR),
+                    None,
+                )
+            });
+            rt.logger.info(&format!("placed {added} clean dealership map icons"));
+        }
+
+        // Flush any deferred pickup car blip placement/removal once on a script-handler tick.
+        if in_world && is_playing && ctx.has_script_handler() {
+            for old_id in st.pending_remove_blips.drain(..) {
+                larp_native::gps::remove_blip(ctx, &rt.registry, old_id);
+            }
+            if let Some(bpos) = st.pending_delivery_blip.take() {
+                if let Some(old) = st.delivery_blip.take() {
+                    larp_native::gps::remove_blip(ctx, &rt.registry, old);
+                }
+                let blip = larp_native::gps::add_mission_vehicle_blip(
+                    ctx,
+                    &rt.registry,
+                    bpos,
+                    larp_native::gps::COLOR_YELLOW,
+                );
+                st.delivery_blip = blip;
+                rt.logger.info(&format!(
+                    "placed purchased vehicle pickup blip={blip:?} at ({:.1},{:.1},{:.1})",
+                    bpos[0], bpos[1], bpos[2]
+                ));
+            }
+        }
+
+        // Approach-staged vehicle delivery: only submit vehicle_create.submit once the player
+        // is within 95m of the showroom lot (avoiding remote unstreamed spawns), then register
+        // ownership + map tracker as soon as the vehicle materializes.
+        if in_world && is_playing && !is_dead && st.delivery_stage.is_some() {
+            let mut spawn_now: Option<PendingVehicleSpawn> = None;
+            let mut snap_blip_to: Option<[f32; 3]> = None;
+            let mut clear_stage = false;
+            if let Some(ref mut ds) = st.delivery_stage {
+                let dx = player_pos.x - ds.pos[0];
+                let dy = player_pos.y - ds.pos[1];
+                let dist2d = (dx * dx + dy * dy).sqrt();
+
+                if !ds.spawn_queued && dist2d <= DELIVERY_STAGE_RADIUS_M {
+                    ds.spawn_queued = true;
+                    spawn_now = Some(PendingVehicleSpawn {
+                        model_hash: ds.model_hash,
+                        pos: [ds.pos[0], ds.pos[1], ds.pos[2] + 0.5],
+                        heading: ds.heading,
+                        deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
+                    });
+                    rt.logger.info(&format!(
+                        "staging purchased {} at {} ({:.0}m away)",
+                        ds.display_name, ds.dealer_name, dist2d
+                    ));
+                }
+
+                if ds.spawn_queued && dist2d <= DELIVERY_STAGE_RADIUS_M && (!ds.registered || !ds.blip_snapped) {
+                    if let Ok(NativeValue::Handle(veh)) = ctx.call(
+                        &rt.registry,
+                        hashes::GET_CLOSEST_VEHICLE,
+                        &[
+                            NativeValue::Vec3(ds.pos),
+                            NativeValue::Float(30.0),
+                            NativeValue::U64(ds.model_hash),
+                            NativeValue::Int(70),
+                        ],
+                    ) {
+                        if veh.is_valid() {
+                            if !ds.registered {
+                                let ok = larp_native::spawn::register_owned_vehicle(
+                                    ctx,
+                                    &rt.registry,
+                                    veh,
+                                );
+                                ds.registered = true;
+                                rt.logger.info(&format!(
+                                    "registered purchased {} at {} (owned+not_stolen+tracked={})",
+                                    ds.display_name, ds.dealer_name, ok
+                                ));
+                            }
+                            if !ds.blip_snapped {
+                                if let Ok(NativeValue::Vec3(vpos)) = ctx.call(
+                                    &rt.registry,
+                                    hashes::GET_ENTITY_COORDS,
+                                    &[NativeValue::Handle(veh), NativeValue::Bool(true)],
+                                ) {
+                                    ds.blip_snapped = true;
+                                    snap_blip_to = Some(vpos);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if ds.registered && dist2d <= DELIVERY_BOARD_CLEAR_RADIUS_M {
+                    if let Ok(NativeValue::Handle(cur_veh)) = ctx.call(
+                        &rt.registry,
+                        hashes::GET_VEHICLE_PED_IS_IN,
+                        &[NativeValue::Handle(ped_handle), NativeValue::Bool(false)],
+                    ) {
+                        if cur_veh.is_valid() {
+                            if let Ok(NativeValue::U64(cur_model)) = ctx.call(
+                                &rt.registry,
+                                hashes::GET_ENTITY_MODEL,
+                                &[NativeValue::Handle(cur_veh)],
+                            ) {
+                                if cur_model == ds.model_hash {
+                                    clear_stage = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(req) = spawn_now {
+                st.pending_spawn = Some(req);
+            }
+            if let Some(vpos) = snap_blip_to {
+                st.pending_delivery_blip = Some(vpos);
+            }
+            if clear_stage {
+                st.delivery_stage = None;
+                st.pending_delivery_blip = None;
+                if let Some(old) = st.delivery_blip.take() {
+                    if ctx.has_script_handler() {
+                        larp_native::gps::remove_blip(ctx, &rt.registry, old);
+                    } else {
+                        st.pending_remove_blips.push(old);
+                    }
+                }
+                rt.logger.info("player boarded purchased vehicle; cleared showroom pickup blip");
+            }
+        }
+
+        // Drive any pending async vehicle spawn (REQUEST_MODEL -> HAS_MODEL_LOADED -> submit).
+        if let (Some(spawner), Some(req)) = (rt.spawner, st.pending_spawn.take()) {
+            match unsafe { spawner.try_spawn(ctx, &rt.registry, req.model_hash, req.pos, req.heading, None) } {
+                SpawnSubmitResult::Queued(id) => {
+                    rt.logger.info(&format!(
+                        "spawned purchased vehicle model={:#x} queue_id={} at ({:.1},{:.1},{:.1})",
+                        req.model_hash, id, req.pos[0], req.pos[1], req.pos[2]
+                    ));
+                }
+                SpawnSubmitResult::StreamingModel | SpawnSubmitResult::QueueBusy
+                    if now_ms < req.deadline_ms =>
+                {
+                    st.pending_spawn = Some(req);
+                }
+                other => {
+                    rt.logger.warn(&format!("vehicle spawn ended: {other:?}"));
+                }
+            }
+        }
+
+        // Probe nearest parked vehicle when inside a dealership radius.
+        let mut observed_buf = Vec::new();
+        if in_world && !st.mod_state.catalog.nearby(player_pos, 32.0).is_empty() {
+            if let Ok(NativeValue::Handle(veh)) = ctx.call(
+                &rt.registry,
+                hashes::GET_CLOSEST_VEHICLE,
+                &[
+                    NativeValue::Vec3([player_pos.x, player_pos.y, player_pos.z]),
+                    NativeValue::Float(6.0),
+                    NativeValue::U64(0),
+                    NativeValue::Int(70),
+                ],
+            ) {
+                if veh.is_valid() {
+                    let model = match ctx.call(
+                        &rt.registry,
+                        hashes::GET_ENTITY_MODEL,
+                        &[NativeValue::Handle(veh)],
+                    ) {
+                        Ok(NativeValue::U64(h)) => h,
+                        _ => 0,
+                    };
+                    let vpos = match ctx.call(
+                        &rt.registry,
+                        hashes::GET_ENTITY_COORDS,
+                        &[NativeValue::Handle(veh), NativeValue::Bool(true)],
+                    ) {
+                        Ok(NativeValue::Vec3([x, y, z])) => Point::new(x, y, z),
+                        _ => player_pos,
+                    };
+                    let speed = match ctx.call(
+                        &rt.registry,
+                        hashes::GET_ENTITY_SPEED,
+                        &[NativeValue::Handle(veh)],
+                    ) {
+                        Ok(NativeValue::Float(s)) => s,
+                        _ => 0.0,
+                    };
+                    if model != 0 {
+                        observed_buf.push(ObservedVehicle {
+                            handle: (veh.0[0] & 0x7FFF_FFFF) as i32,
+                            model_hash: model,
+                            position: vpos,
+                            speed_mps: speed,
+                            has_driver: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(hub) = ctx.hub() {
+            st.arbiter.sync_from_hub(hub);
+        }
+        let mut input = st.tracker.sample(sample_live_key_mask());
+        let up_held = input.edge(KeyCode::Up).down || input.edge(KeyCode::PadUp).down;
+        let down_held = input.edge(KeyCode::Down).down || input.edge(KeyCode::PadDown).down;
+        if let Some(np) = rt.native_phone {
+            np.tick(ctx.tick_number(), up_held, down_held);
+        }
+
+        let mut just_launched = false;
+        if let Some(np) = rt.native_phone {
+            if st.opened_from_phone && st.mod_state.is_catalog_open() && !np.is_phone_open() {
+                st.mod_state.catalog_open_at = None;
+                st.opened_from_phone = false;
+                st.arbiter.release_focus(ModNamespace::WalkInDealers);
+                np.set_app_open(ModNamespace::WalkInDealers, false);
+            } else if np.poll_launch(ModNamespace::WalkInDealers) {
+                if st.arbiter.acquire_focus(ModNamespace::WalkInDealers) {
+                    let nearest = st
+                        .mod_state
+                        .catalog
+                        .nearest(player_pos)
+                        .or_else(|| st.mod_state.catalog.dealers().first())
+                        .copied();
+                    st.mod_state.catalog_open_at = nearest.map(|d| d.id);
+                    st.dealer_selected = nearest
+                        .and_then(|n| {
+                            st.mod_state
+                                .catalog
+                                .dealers()
+                                .iter()
+                                .position(|d| d.id == n.id)
+                        })
+                        .unwrap_or(0);
+                    st.mod_state.selected_index = 0;
+                    st.mod_state.last_toast = None;
+                    st.last_toast_sent = None;
+                    st.delivery_choice_offer = None;
+                    st.delivery_choice_idx = 0;
+                    st.opened_from_phone = true;
+                    st.phone_tab = 0;
+                    st.glass.begin_splash();
+                    np.set_app_open(ModNamespace::WalkInDealers, true);
+                    just_launched = true;
+                } else {
+                    np.set_app_open(ModNamespace::WalkInDealers, false);
+                }
+            }
+        }
+        let save_id = SaveIdentity { slot: 1, generation: 1 };
+        let bank_ref = rt.bank;
+        let player_heading = match ctx.call(
+            &rt.registry,
+            hashes::GET_ENTITY_HEADING,
+            &[NativeValue::Handle(ped_handle)],
+        ) {
+            Ok(NativeValue::Float(h)) => h,
+            _ => 0.0,
+        };
+
+        // Helper closure for posting both a HUD toast and a mobile notification card.
+        let send_notice = |rt: &LiveRuntime, st: &mut LiveState, msg: String| {
+            st.mod_state.last_toast = Some(msg.clone());
+            st.last_toast_sent = Some(msg.clone());
+            let (card_ok, toast_ok) = if let Some(n) = rt.notifier {
+                unsafe {
+                    (
+                        n.post_mobile_card("Leonida Super Autos", &msg, 6.5),
+                        n.post_toast(&msg, 6.5),
+                    )
+                }
+            } else {
+                (false, false)
+            };
+            rt.logger.info(&format!(
+                "Leonida Super Autos notice: {msg} (card_ok={card_ok} toast_ok={toast_ok})"
+            ));
+        };
+
+        // Handle 3-tab navigation (Catalog | My Cars | Dealers) & 2-option Delivery Picker.
+        let mut custom_panel: Option<larp_native::ui::UiPanel> = None;
+        let mut picker_report: Option<TickReport> = None;
+        if st.opened_from_phone && st.mod_state.is_catalog_open() && !just_launched {
+            st.arbiter.apply_to(&mut input);
+
+            if let Some(offer) = st.delivery_choice_offer {
+                let dealer = st
+                    .mod_state
+                    .catalog_open_at
+                    .and_then(|id| st.mod_state.catalog.dealer(id).copied())
+                    .or_else(|| st.mod_state.catalog.dealers().first().copied());
+
+                if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Back)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadCancelB)
+                {
+                    st.delivery_choice_offer = None;
+                } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Down)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadDown)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Up)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadUp)
+                {
+                    st.delivery_choice_idx = 1 - st.delivery_choice_idx;
+                } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Enter)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Space)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA)
+                {
+                    let mode = if st.delivery_choice_idx == 0 {
+                        DeliveryMode::DeliverLocally
+                    } else {
+                        DeliveryMode::ShowroomPickup
+                    };
+                    st.delivery_choice_offer = None;
+                    if let Some(dealer_loc) = dealer {
+                        let rep = st.mod_state.execute_purchase_with_mode(
+                            save_id,
+                            offer,
+                            &dealer_loc,
+                            mode,
+                            BankBalance(bank_balance),
+                            !is_playing || is_dead,
+                            true,
+                            true,
+                            |amount| {
+                                let b = bank_ref?;
+                                unsafe { b.apply_bank_delta(-(amount as i64)) }
+                            },
+                            |_hash, _pos, _heading| Some(1),
+                        );
+                        picker_report = Some(rep);
+                    }
+                }
+
+                if st.delivery_choice_offer.is_some() {
+                    let dealer_name = dealer.map(|d| d.name_en).unwrap_or("Showroom");
+                    let local_price = Purchase::price_for_mode(offer.price, DeliveryMode::DeliverLocally);
+                    let showroom_price = Purchase::price_for_mode(offer.price, DeliveryMode::ShowroomPickup);
+                    custom_panel = Some(larp_native::ui::UiPanel {
+                        owner: ModNamespace::WalkInDealers,
+                        title: offer.display_name.to_string(),
+                        subtitle: "Choose Delivery Option (Saved to My Cars)".into(),
+                        selected_index: st.delivery_choice_idx.min(1),
+                        items: vec![
+                            larp_native::ui::UiItem {
+                                id: "deliver_local".into(),
+                                label: format!("Deliver Here - ${local_price}"),
+                                detail: "Discreet out-of-sight nearby road drop-off".into(),
+                                enabled: true,
+                            },
+                            larp_native::ui::UiItem {
+                                id: "deliver_showroom".into(),
+                                label: format!("Pick Up at {dealer_name} - ${showroom_price}"),
+                                detail: "Save $1,000 - staged at showroom lot".into(),
+                                enabled: true,
+                            },
+                        ],
+                        footer_hint: "Space: Buy | Ctrl: Back to Catalog".into(),
+                    });
+                }
+            } else {
+                if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Left)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadLeft)
+                {
+                    st.phone_tab = (st.phone_tab + 2) % 3;
+                } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Right)
+                    || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadRight)
+                {
+                    st.phone_tab = (st.phone_tab + 1) % 3;
+                }
+
+                if st.phone_tab == 0 {
+                    // Intercept Space/Enter on Catalog tab to open the 2-option Delivery Picker.
+                    if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Enter)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Space)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA)
+                    {
+                        let offers = st.mod_state.catalog.filter(None, st.mod_state.filter_class);
+                        if let Some(&offer) = offers.get(st.mod_state.selected_index.min(offers.len().saturating_sub(1))) {
+                            st.delivery_choice_offer = Some(offer);
+                            st.delivery_choice_idx = 0;
+                            let dealer_name = st
+                                .mod_state
+                                .catalog_open_at
+                                .and_then(|id| st.mod_state.catalog.dealer(id))
+                                .map(|d| d.name_en)
+                                .unwrap_or("Showroom");
+                            let local_price = Purchase::price_for_mode(offer.price, DeliveryMode::DeliverLocally);
+                            let showroom_price = Purchase::price_for_mode(offer.price, DeliveryMode::ShowroomPickup);
+                            custom_panel = Some(larp_native::ui::UiPanel {
+                                owner: ModNamespace::WalkInDealers,
+                                title: offer.display_name.to_string(),
+                                subtitle: "Choose Delivery Option (Saved to My Cars)".into(),
+                                selected_index: 0,
+                                items: vec![
+                                    larp_native::ui::UiItem {
+                                        id: "deliver_local".into(),
+                                        label: format!("Deliver Here - ${local_price}"),
+                                        detail: "Discreet out-of-sight nearby road drop-off".into(),
+                                        enabled: true,
+                                    },
+                                    larp_native::ui::UiItem {
+                                        id: "deliver_showroom".into(),
+                                        label: format!("Pick Up at {dealer_name} - ${showroom_price}"),
+                                        detail: "Save $1,000 - staged at showroom lot".into(),
+                                        enabled: true,
+                                    },
+                                ],
+                                footer_hint: "Space: Buy | Ctrl: Back to Catalog".into(),
+                            });
+                        }
+                    }
+                } else if st.phone_tab == 1 {
+                    // My Cars tab: unlimited saved fleet with free out-of-sight delivery anywhere!
+                    let cars = st.mod_state.fleet.cars().to_vec();
+                    let clen = cars.len().max(1);
+                    if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Back)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadCancelB)
+                    {
+                        st.mod_state.catalog_open_at = None;
+                        st.opened_from_phone = false;
+                        st.arbiter.release_focus(ModNamespace::WalkInDealers);
+                    } else if !cars.is_empty()
+                        && (input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Down)
+                            || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadDown))
+                    {
+                        st.fleet_selected = (st.fleet_selected + 1) % clen;
+                    } else if !cars.is_empty()
+                        && (input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Up)
+                            || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadUp))
+                    {
+                        st.fleet_selected = st.fleet_selected.checked_sub(1).unwrap_or(clen - 1);
+                    } else if !cars.is_empty()
+                        && (input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Enter)
+                            || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Space)
+                            || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA))
+                    {
+                        if let Some(car) = cars.get(st.fleet_selected.min(cars.len() - 1)) {
+                            let (spot, spot_hdg) = larp_native::gps::find_out_of_sight_delivery_spot(
+                                ctx,
+                                &rt.registry,
+                                [player_pos.x, player_pos.y, player_pos.z],
+                                player_heading,
+                            );
+                            if let Some(old) = st.delivery_blip.take() {
+                                st.pending_remove_blips.push(old);
+                            }
+                            st.pending_delivery_blip = Some(spot);
+                            st.delivery_stage = Some(DeliveryStage {
+                                model_hash: car.model_hash,
+                                display_name: car.display_name.clone(),
+                                dealer_name: "Free Delivery".into(),
+                                pos: spot,
+                                heading: spot_hdg,
+                                spawn_queued: true,
+                                registered: false,
+                                blip_snapped: false,
+                            });
+                            st.pending_spawn = Some(PendingVehicleSpawn {
+                                model_hash: car.model_hash,
+                                pos: spot,
+                                heading: spot_hdg,
+                                deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
+                            });
+                            rt.logger.info(&format!(
+                                "My Cars free delivery: {} at ({:.1},{:.1},{:.1}) hdg={:.0}",
+                                car.display_name, spot[0], spot[1], spot[2], spot_hdg
+                            ));
+                            send_notice(
+                                rt,
+                                &mut st,
+                                format!("{} delivered nearby (FREE) - tracked on map.", car.display_name),
+                            );
+                        }
+                    }
+
+                    if st.mod_state.is_catalog_open() && st.phone_tab == 1 {
+                        let items = if cars.is_empty() {
+                            vec![larp_native::ui::UiItem {
+                                id: "empty_fleet".into(),
+                                label: "No owned cars yet".into(),
+                                detail: "Buy in Catalog - free delivery anytime, anywhere".into(),
+                                enabled: false,
+                            }]
+                        } else {
+                            cars.iter()
+                                .map(|c| larp_native::ui::UiItem {
+                                    id: format!("owned_{}", c.id),
+                                    label: c.display_name.clone(),
+                                    detail: format!("{} | Free Delivery", c.brand),
+                                    enabled: true,
+                                })
+                                .collect()
+                        };
+                        custom_panel = Some(larp_native::ui::UiPanel {
+                            owner: ModNamespace::WalkInDealers,
+                            title: "My Cars".into(),
+                            subtitle: st
+                                .mod_state
+                                .last_toast
+                                .clone()
+                                .unwrap_or_else(|| "Free delivery - when you want, where you want!".into()),
+                            selected_index: st.fleet_selected.min(items.len().saturating_sub(1)),
+                            items,
+                            footer_hint: "Space: Deliver Here (Free) | Ctrl: Back".into(),
+                        });
+                    }
+                } else if st.phone_tab == 2 {
+                    let dealers = st.mod_state.catalog.dealers().to_vec();
+                    let dlen = dealers.len().max(1);
+                    if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Back)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadCancelB)
+                    {
+                        st.mod_state.catalog_open_at = None;
+                        st.opened_from_phone = false;
+                        st.arbiter.release_focus(ModNamespace::WalkInDealers);
+                    } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Down)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadDown)
+                    {
+                        st.dealer_selected = (st.dealer_selected + 1) % dlen;
+                    } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Up)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadUp)
+                    {
+                        st.dealer_selected = st.dealer_selected.checked_sub(1).unwrap_or(dlen - 1);
+                    } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Enter)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Space)
+                        || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA)
+                    {
+                        if let Some(d) = dealers.get(st.dealer_selected) {
+                            st.mod_state.catalog_open_at = Some(d.id);
+                            st.phone_tab = 0;
+                            send_notice(
+                                rt,
+                                &mut st,
+                                format!("Showroom set to {} (-$1k pickup)", d.name_en),
+                            );
+                        }
+                    }
+                    if st.mod_state.is_catalog_open() && st.phone_tab == 2 {
+                        let items = dealers
+                            .iter()
+                            .map(|d| {
+                                let dist = player_pos.distance_to(d.center).round() as i32;
+                                larp_native::ui::UiItem {
+                                    id: format!("dealer_{}", d.id.0),
+                                    label: d.name_en.to_string(),
+                                    detail: format!("Showroom Pickup (-$1k) | {dist}m"),
+                                    enabled: true,
+                                }
+                            })
+                            .collect();
+                        custom_panel = Some(larp_native::ui::UiPanel {
+                            owner: ModNamespace::WalkInDealers,
+                            title: "Leonida Super Autos".into(),
+                            subtitle: "Showroom Pickup Locations (-$1,000)".into(),
+                            selected_index: st.dealer_selected.min(dlen - 1),
+                            items,
+                            footer_hint: "Space: Select Showroom | Ctrl: Back".into(),
+                        });
+                    }
+                }
+            }
+        }
+        let report = if let Some(rep) = picker_report {
+            rep
+        } else if custom_panel.is_some() {
+            TickReport {
+                ui: UiFrame::empty(),
+                delivery: None,
+                error: None,
+            }
+        } else {
+            let LiveState {
+                mod_state,
+                arbiter,
+                ..
+            } = &mut *st;
+            let mut empty_in = larp_native::input::InputSnapshot::empty();
+            let active_in = if just_launched { &mut empty_in } else { &mut input };
+            mod_state.tick(
+                ctx,
+                active_in,
+                arbiter,
+                save_id,
+                player_pos,
+                &observed_buf,
+                BankBalance(bank_balance),
+                !is_playing || is_dead,
+                true,
+                true,
+                |amount| {
+                    let b = bank_ref?;
+                    unsafe { b.apply_bank_delta(-(amount as i64)) }
+                },
+                |_hash, _pos, _heading| Some(1),
+            )
+        };
+        if !st.mod_state.is_catalog_open() {
+            st.opened_from_phone = false;
+            st.delivery_choice_offer = None;
+        }
+        if let Some(np) = rt.native_phone {
+            np.set_app_open(
+                ModNamespace::WalkInDealers,
+                st.opened_from_phone && st.mod_state.is_catalog_open(),
+            );
+        }
+        if let Some(delivery) = report.delivery {
+            let _ = st.mod_state.fleet.save(&st.store, save_id, save_id);
+            if let Some(old) = st.delivery_blip.take() {
+                st.pending_remove_blips.push(old);
+            }
+            match delivery.delivery_mode {
+                DeliveryMode::DeliverLocally => {
+                    let (spot, spot_hdg) = larp_native::gps::find_out_of_sight_delivery_spot(
+                        ctx,
+                        &rt.registry,
+                        [player_pos.x, player_pos.y, player_pos.z],
+                        player_heading,
+                    );
+                    st.pending_delivery_blip = Some(spot);
+                    st.delivery_stage = Some(DeliveryStage {
+                        model_hash: delivery.model_hash,
+                        display_name: delivery.display_name.to_string(),
+                        dealer_name: "Local Delivery".into(),
+                        pos: spot,
+                        heading: spot_hdg,
+                        spawn_queued: true,
+                        registered: false,
+                        blip_snapped: false,
+                    });
+                    st.pending_spawn = Some(PendingVehicleSpawn {
+                        model_hash: delivery.model_hash,
+                        pos: spot,
+                        heading: spot_hdg,
+                        deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
+                    });
+                    rt.logger.info(&format!(
+                        "local out-of-sight delivery of {} (${}) at ({:.1},{:.1},{:.1}) hdg={:.0}",
+                        delivery.display_name,
+                        delivery.paid_price,
+                        spot[0],
+                        spot[1],
+                        spot[2],
+                        spot_hdg
+                    ));
+                }
+                DeliveryMode::ShowroomPickup => {
+                    let dpos = [delivery.spawn_pos.x, delivery.spawn_pos.y, delivery.spawn_pos.z];
+                    let dx = player_pos.x - dpos[0];
+                    let dy = player_pos.y - dpos[1];
+                    let dist2d = (dx * dx + dy * dy).sqrt();
+                    let spawn_immediately = dist2d <= DELIVERY_STAGE_RADIUS_M;
+                    st.pending_delivery_blip = Some(dpos);
+                    st.delivery_stage = Some(DeliveryStage {
+                        model_hash: delivery.model_hash,
+                        display_name: delivery.display_name.to_string(),
+                        dealer_name: delivery.dealer_name.to_string(),
+                        pos: dpos,
+                        heading: delivery.spawn_heading,
+                        spawn_queued: spawn_immediately,
+                        registered: false,
+                        blip_snapped: false,
+                    });
+                    if spawn_immediately {
+                        st.pending_spawn = Some(PendingVehicleSpawn {
+                            model_hash: delivery.model_hash,
+                            pos: [dpos[0], dpos[1], dpos[2] + 0.5],
+                            heading: delivery.spawn_heading,
+                            deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
+                        });
+                    } else {
+                        let wp_ok = larp_native::gps::set_player_waypoint(ctx, &rt.registry, dpos);
+                        rt.logger.info(&format!(
+                            "deferred showroom pickup of {} (${}, -$1k) at {} ({:.0}m away, waypoint_ok={})",
+                            delivery.display_name, delivery.paid_price, delivery.dealer_name, dist2d, wp_ok
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some((_, ref toast)) = report.ui.toast {
+            if st.last_toast_sent.as_deref() != Some(toast.as_str()) {
+                send_notice(rt, &mut st, toast.clone());
+            }
+        }
+        if let Some(hub) = ctx.hub() {
+            st.arbiter.sync_to_hub(hub, ModNamespace::WalkInDealers);
+        }
+        if let Some(np) = rt.native_phone {
+            let mut active_panel = custom_panel.or(report.ui.active_panel);
+            if let Some(ref mut panel) = active_panel {
+                if st.phone_tab == 0 && st.delivery_choice_offer.is_none() {
+                    if let Some(ref msg) = st.mod_state.last_toast {
+                        panel.subtitle = msg.clone();
+                    }
+                }
+                let clock = PhoneScreenSnapshot::read_clock_hhmm(ctx, &rt.registry);
+                let bal = rt
+                    .bank
+                    .and_then(|b| unsafe { b.read_bank_balance() })
+                    .unwrap_or(0);
+                let tabs = vec!["Catalog".into(), "My Cars".into(), "Dealers".into()];
+                let snap = PhoneScreenSnapshot::from_ui_panel(panel, clock, bal, tabs, st.phone_tab);
+                st.glass.publish(np, ModNamespace::WalkInDealers, Some(snap));
+            } else if !st.mod_state.is_catalog_open() {
+                st.glass.publish(np, ModNamespace::WalkInDealers, None);
+            }
+        }
+    }
+
+    pub fn start_dll(image: GameImage) {
+        let logger = ModLogger::open(ModNamespace::WalkInDealers);
+        logger.info(&format!(
+            "matched {} base={:#x} size={:#x} ts={:#x}",
+            image.module_name(),
+            image.base().as_ptr() as usize,
+            image.size_of_image(),
+            image.timestamp()
+        ));
+        let Ok(registry) = NativeRegistry::bind_from_image(&image, DEALERSHIP_SLICE_NATIVES) else {
+            logger.warn("native prologue bind failed; remaining inactive");
+            return;
+        };
+        let bank = LiveBank::bind(&image);
+        let notifier = LiveNotifier::bind(&image);
+        let spawner = LiveVehicleSpawner::bind(&image);
+        logger.info(&format!(
+            "Leonida Super Autos app: natives={} bank_ok={} notify_ok={} spawner_ok={} xgamesave_ok={}",
+            DEALERSHIP_SLICE_NATIVES.len(),
+            bank.is_some(),
+            notifier.is_some(),
+            spawner.is_some(),
+            XGameSaveProbe::probe(&image).is_some()
+        ));
+        let Ok(tick) = TickRegistration::install(&image, on_live_script_tick) else {
+            logger.warn("script_tick install/chain refused; remaining inactive");
+            return;
+        };
+        let native_phone = tick.hub().and_then(|hub| {
+            let np = SharedNativePhone::get_or_init(
+                hub,
+                image.base().as_ptr() as usize,
+                image.size_of_image(),
+            )?;
+            let _ = np.register_app(ModNamespace::WalkInDealers);
+            Some(np)
+        });
+        logger.info(&format!(
+            "registered on shared tick hub slot {} (native_phone=[{}])",
+            tick.slot(),
+            native_phone.map(|p| p.status_summary()).unwrap_or_else(|| "none".into())
+        ));
+        let store_root = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("larp")
+            .join("sandbox-saves");
+        let store = SidecarStore::new(store_root);
+        let mut mod_state = DealersMod::new(Language::En);
+        let save_id = SaveIdentity { slot: 1, generation: 1 };
+        if let Ok(loaded_fleet) = OwnedFleet::load(&store, save_id) {
+            logger.info(&format!("loaded {} saved cars in My Cars fleet", loaded_fleet.cars().len()));
+            mod_state.fleet = loaded_fleet;
+        }
+        let _ = LIVE_RUNTIME.set(LiveRuntime {
+            registry,
+            bank,
+            notifier,
+            spawner,
+            native_phone,
+            logger,
+            state: Mutex::new(LiveState {
+                mod_state,
+                tracker: InputTracker::new(),
+                arbiter: InputArbiter::new(),
+                glass: PhoneGlassRenderer::new(),
+                opened_from_phone: false,
+                phone_tab: 0,
+                fleet_selected: 0,
+                dealer_selected: 0,
+                delivery_choice_offer: None,
+                delivery_choice_idx: 0,
+                last_toast_sent: None,
+                logged_first_tick: false,
+                blips_placed: false,
+                pending_spawn: None,
+                delivery_stage: None,
+                delivery_blip: None,
+                pending_delivery_blip: None,
+                pending_remove_blips: Vec::new(),
+                store,
+            }),
+            _tick: tick,
+        });
+    }
+}
+
+larp_native::define_dll_entry!(win_entry::start_dll);

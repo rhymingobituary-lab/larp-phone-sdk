@@ -1,0 +1,301 @@
+//! Live GTA VI 1.0.2.1 vehicle spawning via the game's verified `vehicle_create.submit` queue.
+//!
+//! Uses only the binary-verified 1.0.2.1 RVA (`0x04ABE250`, 12-byte prologue) and `0xC0`-byte
+//! `VehicleCreateRequest` layout (studied from MIT-licensed `letilav0/VISE` `vehicle_create.hpp`).
+//! Never creates an unpinned script task; submits directly to the game's vehicle create queue
+//! with null callbacks inside a validated `scrThread_interp` script tick.
+
+use crate::image::GameImage;
+use crate::native::{hashes, EntityHandle, NativeRegistry, NativeValue};
+use crate::tick::GameContext;
+
+/// Binary-verified RVA of GTA VI 1.0.2.1 `vehicle_create.submit`.
+pub const RVA_VEHICLE_CREATE_SUBMIT: u32 = 0x04AB_E250;
+
+/// Verified 12-byte prologue at [`RVA_VEHICLE_CREATE_SUBMIT`].
+pub const VEHICLE_CREATE_PROLOGUE: &[u8] = &[
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x68, 0x08, 0x00, 0x00,
+];
+
+pub const VEHICLE_CREATE_STATUS_TAKEN: i32 = 5;
+pub const VEHICLE_CREATE_STATUS_BUSY: i32 = 1;
+pub const VEHICLE_CREATE_NO_REQUEST: u32 = 0xFFFF_FFFF;
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
+pub struct VehicleCreatePosition {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub pad: f32,
+}
+
+/// Exact `0xC0`-byte vehicle create queue request expected by GTA VI 1.0.2.1 `submit`.
+#[repr(C, align(16))]
+pub struct VehicleCreateRequest {
+    pub model: u64,                     // +0x00
+    pub random_type: u32,               // +0x08
+    pub reserved0: u32,                 // +0x0C
+    pub variation: *mut u8,             // +0x10
+    pub variation_hash: u32,            // +0x18 (factory preset hash; 0 = model default)
+    pub region: i32,                    // +0x1C (-1 = default)
+    pub position: VehicleCreatePosition,// +0x20
+    pub heading: f32,                   // +0x30 (radians)
+    pub ground_offset: f32,             // +0x34
+    pub flags: [u8; 0x18],              // +0x38 (+0x3A and +0x45 set to 1)
+    pub tuning: f32,                    // +0x50
+    pub placement_radius: f32,          // +0x54 (3.0m)
+    pub reserved1: u64,                 // +0x58
+    pub mod_capacity: u32,              // +0x60 (9)
+    pub mod_count: u32,                 // +0x64 (0)
+    pub mods: *mut u32,                 // +0x68 (&mut inline_mods[0])
+    pub inline_mods: [u32; 9],          // +0x70
+    pub reserved2: [u32; 3],            // +0x94
+    pub rotation: VehicleCreatePosition,// +0xA0
+    pub script_hash: u32,               // +0xB0
+    pub source_index: i32,              // +0xB4 (-1)
+    pub extra_tuning: f32,              // +0xB8
+    pub reserved3: u32,                 // +0xBC
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<VehicleCreatePosition>() == 16);
+    assert!(std::mem::size_of::<VehicleCreateRequest>() == 0xC0);
+};
+
+impl VehicleCreateRequest {
+    /// Builds a request for `model` at `pos` facing `heading_deg`, optionally as a factory
+    /// preset (police, taxi, ...).
+    ///
+    /// The preset belongs here rather than in a later `_APPLY_VEHICLE_PRESET_BY_HASH` call:
+    /// the game builds the vehicle from the preset's own part list, and falls back to the
+    /// model default if the preset is unknown or for another model. Applying a preset
+    /// afterwards instead strips and re-streams parts on a live vehicle.
+    ///
+    /// `mods` is left null; the caller points it at `inline_mods` once the request is pinned.
+    pub fn new(model: u64, pos: [f32; 3], heading_deg: f32, preset_hash: Option<u32>) -> Self {
+        let mut flags = [0u8; 0x18];
+        flags[0x3A - 0x38] = 1;
+        flags[0x45 - 0x38] = 1;
+        Self {
+            model,
+            random_type: 0,
+            reserved0: 0,
+            variation: std::ptr::null_mut(),
+            variation_hash: preset_hash.unwrap_or(0),
+            region: -1,
+            position: VehicleCreatePosition {
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+                pad: 0.0,
+            },
+            heading: heading_deg.to_radians(),
+            ground_offset: 0.0,
+            flags,
+            tuning: 0.0,
+            placement_radius: 3.0,
+            reserved1: 0,
+            mod_capacity: 9,
+            mod_count: 0,
+            mods: std::ptr::null_mut(),
+            inline_mods: [0u32; 9],
+            reserved2: [0u32; 3],
+            rotation: VehicleCreatePosition::default(),
+            script_hash: 0,
+            source_index: -1,
+            extra_tuning: 0.0,
+            reserved3: 0,
+        }
+    }
+}
+
+/// Result of submitting a vehicle creation request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnSubmitResult {
+    /// Game accepted the vehicle spawn request (`id`).
+    Queued(u32),
+    /// Model is still streaming in; caller should keep retrying on subsequent ticks.
+    StreamingModel,
+    /// Vehicle create queue was temporarily busy; retry next tick.
+    QueueBusy,
+    /// Invalid model/coords or game refused the request.
+    Refused,
+}
+
+/// Verified runtime handle to GTA VI 1.0.2.1's vehicle creation queue.
+#[derive(Clone, Copy)]
+pub struct LiveVehicleSpawner {
+    base: usize,
+}
+
+impl LiveVehicleSpawner {
+    /// Verifies the 12-byte prologue at [`RVA_VEHICLE_CREATE_SUBMIT`] before enabling spawning.
+    pub fn bind(image: &GameImage) -> Option<Self> {
+        image
+            .check(RVA_VEHICLE_CREATE_SUBMIT, VEHICLE_CREATE_PROLOGUE)
+            .ok()?;
+        Some(Self {
+            base: image.base().as_ptr() as usize,
+        })
+    }
+
+    /// Requests streaming for `model_hash` if needed, and once loaded submits the vehicle to
+    /// GTA VI's create queue at `(x, y, z)` with `heading_deg` (converted to radians),
+    /// built as factory preset `preset_hash` when given.
+    ///
+    /// # Safety
+    /// Must be called only inside a validated `scrThread_interp` script context on 1.0.2.1.
+    #[cfg(windows)]
+    pub unsafe fn try_spawn(
+        &self,
+        ctx: GameContext,
+        registry: &NativeRegistry,
+        model_hash: u64,
+        pos: [f32; 3],
+        heading_deg: f32,
+        preset_hash: Option<u32>,
+    ) -> SpawnSubmitResult {
+        if model_hash == 0
+            || !pos[0].is_finite()
+            || !pos[1].is_finite()
+            || !pos[2].is_finite()
+            || pos[0].abs() >= 32_768.0
+            || pos[1].abs() >= 32_768.0
+        {
+            return SpawnSubmitResult::Refused;
+        }
+
+        let loaded = matches!(
+            ctx.call(registry, hashes::HAS_MODEL_LOADED, &[NativeValue::U64(model_hash)]),
+            Ok(NativeValue::Bool(true))
+        );
+        if !loaded {
+            let _ = ctx.call(registry, hashes::REQUEST_MODEL, &[NativeValue::U64(model_hash)]);
+            return SpawnSubmitResult::StreamingModel;
+        }
+
+        let mut req = VehicleCreateRequest::new(model_hash, pos, heading_deg, preset_hash);
+        req.mods = req.inline_mods.as_mut_ptr();
+
+        #[repr(C, align(16))]
+        struct NullCallbacks([usize; 12]);
+        let callbacks = NullCallbacks([0usize; 12]);
+        let mut status: i32 = 0;
+
+        let submit_fn: unsafe extern "C" fn(
+            *mut VehicleCreateRequest,
+            *const std::ffi::c_void,
+            *mut i32,
+        ) -> u32 = unsafe { std::mem::transmute(self.base + RVA_VEHICLE_CREATE_SUBMIT as usize) };
+
+        let id = unsafe {
+            submit_fn(
+                &mut req as *mut VehicleCreateRequest,
+                &callbacks as *const NullCallbacks as *const std::ffi::c_void,
+                &mut status as *mut i32,
+            )
+        };
+        if status == VEHICLE_CREATE_STATUS_TAKEN && id != VEHICLE_CREATE_NO_REQUEST {
+            let _ = ctx.call(
+                registry,
+                hashes::SET_MODEL_AS_NO_LONGER_NEEDED,
+                &[NativeValue::U64(model_hash)],
+            );
+            SpawnSubmitResult::Queued(id)
+        } else if status == VEHICLE_CREATE_STATUS_BUSY && id == VEHICLE_CREATE_NO_REQUEST {
+            SpawnSubmitResult::QueueBusy
+        } else {
+            SpawnSubmitResult::Refused
+        }
+    }
+
+    /// Non-Windows stub.
+    ///
+    /// # Safety
+    /// No-op on non-Windows hosts.
+    #[cfg(not(windows))]
+    pub unsafe fn try_spawn(
+        &self,
+        _ctx: GameContext,
+        _registry: &NativeRegistry,
+        _model_hash: u64,
+        _pos: [f32; 3],
+        _heading_deg: f32,
+        _preset_hash: Option<u32>,
+    ) -> SpawnSubmitResult {
+        let _ = self.base;
+        SpawnSubmitResult::Refused
+    }
+}
+
+/// Registers a purchased/owned vehicle directly with GTA VI `1.0.2.1` so it is owned by the
+/// player, marked not stolen, and tracked on the map/radar without a manual Pay 'n' Spray trip.
+pub fn register_owned_vehicle(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    vehicle: EntityHandle,
+) -> bool {
+    if !vehicle.is_valid() {
+        return false;
+    }
+    let owned = ctx
+        .call(
+            registry,
+            hashes::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER,
+            &[NativeValue::Handle(vehicle), NativeValue::Bool(true)],
+        )
+        .is_ok();
+    let not_stolen = ctx
+        .call(
+            registry,
+            hashes::SET_VEHICLE_IS_STOLEN,
+            &[NativeValue::Handle(vehicle), NativeValue::Bool(false)],
+        )
+        .is_ok();
+    let tracked = ctx
+        .call(
+            registry,
+            hashes::SET_VEHICLE_TRACKED_FOR_PLAYER,
+            &[NativeValue::Handle(vehicle), NativeValue::Bool(true)],
+        )
+        .is_ok();
+    owned && not_stolen && tracked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vehicle_create_request_matches_gta6_1021_layout() {
+        assert_eq!(std::mem::size_of::<VehicleCreateRequest>(), 0xC0);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, position), 0x20);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, heading), 0x30);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, flags), 0x38);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, placement_radius), 0x54);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, mod_capacity), 0x60);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, mods), 0x68);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, inline_mods), 0x70);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, rotation), 0xA0);
+        assert_eq!(std::mem::offset_of!(VehicleCreateRequest, source_index), 0xB4);
+    }
+
+    /// Reads the raw `u32` the game's `submit` would load from `request + offset`.
+    fn game_reads_u32(req: &VehicleCreateRequest, offset: usize) -> u32 {
+        assert!(offset + 4 <= std::mem::size_of::<VehicleCreateRequest>());
+        // SAFETY: `offset..offset + 4` lies inside the initialized, padding-free request.
+        unsafe { std::ptr::read_unaligned((req as *const VehicleCreateRequest).cast::<u8>().add(offset).cast()) }
+    }
+
+    #[test]
+    fn a_factory_preset_travels_in_the_field_the_game_builds_the_vehicle_from() {
+        // `0x144AB8D9F` loads `[request + 0x18]`; `0x56C55834` is "Stanier G2 Taxi 1".
+        let taxi = VehicleCreateRequest::new(0xBF0A_70C5_2349_C98F, [1.0, 2.0, 3.0], 90.0, Some(0x56C5_5834));
+        assert_eq!(game_reads_u32(&taxi, 0x18), 0x56C5_5834);
+
+        // No preset must stay 0, which is how the game picks the model's default parts.
+        let plain = VehicleCreateRequest::new(0xBF0A_70C5_2349_C98F, [1.0, 2.0, 3.0], 90.0, None);
+        assert_eq!(game_reads_u32(&plain, 0x18), 0);
+    }
+}

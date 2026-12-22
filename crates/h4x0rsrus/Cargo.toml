@@ -1,0 +1,15 @@
+[package]
+name = "h4x0rsrus"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "larp_h4x0rsrus"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+larp-native = { path = "../larp-native" }
+
+[lints]
+workspace = true

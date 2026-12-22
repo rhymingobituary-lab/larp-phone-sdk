@@ -1,0 +1,18 @@
+[package]
+name = "police-response"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+publish.workspace = true
+description = "Standalone LarpCity police response delay DLL for GTA VI 1.0.2.1"
+
+[lib]
+name = "larp_police_response"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+larp-native = { path = "../larp-native" }
+
+[lints]
+workspace = true

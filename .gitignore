@@ -1,0 +1,10 @@
+/target
+/dist
+/.superpowers
+/.cargo/config.toml
+**/*.rs.bk
+*.pdb
+*.dll
+*.asi
+*.lib
+*.exp

@@ -1,0 +1,153 @@
+use larp_native::hook::OwnedTickHub;
+use larp_native::input::{InputArbiter, InputTracker, KeyCode};
+use larp_native::profile;
+use larp_native::save::SaveIdentity;
+use larp_native::tick::{GameContext, ScriptContextProof, TickRegistration};
+use larp_native::ui::ModNamespace;
+use larp_walkin_dealers::catalog::{DealerCatalog, DealerId, Point};
+use larp_walkin_dealers::map::MapMarkers;
+use larp_walkin_dealers::purchase::BankBalance;
+use larp_walkin_dealers::stands::ObservedVehicle;
+use larp_walkin_dealers::ui::{Language, UiState};
+use larp_walkin_dealers::DealersMod;
+
+#[test]
+fn supports_english_german_ui_and_map_marker_lifecycle() {
+    let cat = DealerCatalog::default_leonida();
+    let dealer = *cat.dealer(DealerId(1)).unwrap();
+    let offer = cat.offer_by_hash(0x4892_BE1F_9E76_DE37).unwrap(); // Bravado Banshee
+
+    let en = UiState::present_stand_prompt(&dealer, &offer, Language::En);
+    let de = UiState::present_stand_prompt(&dealer, &offer, Language::De);
+    assert!(en.prompts[0].text.contains("seats"));
+    assert!(de.prompts[0].text.contains("Sitze"));
+
+    let en_toast = UiState::delivery_toast(offer.display_name, dealer.name_en, Language::En);
+    let de_toast = UiState::delivery_toast(offer.display_name, dealer.name_de, Language::De);
+    assert!(en_toast.contains(dealer.name_en));
+    assert!(en_toast.contains("My Cars"));
+    assert!(!en_toast.contains("Pay 'n' Spray"));
+    assert!(de_toast.contains("Meine Autos"));
+
+    let mut markers = MapMarkers::new();
+    let mut next_handle = 100i32;
+    let added = markers.ensure_all(&cat, |_, _| {
+        next_handle += 1;
+        Some(next_handle)
+    });
+    assert_eq!(added, cat.dealers().len());
+    // Calling ensure_all again creates zero duplicates.
+    assert_eq!(markers.ensure_all(&cat, |_, _| Some(999)), 0);
+
+    let mut removed = Vec::new();
+    let cleared = markers.clear(|h| removed.push(h));
+    assert_eq!(cleared, cat.dealers().len());
+    assert_eq!(markers.count(), 0);
+}
+
+#[test]
+fn held_confirm_key_charges_once_and_respects_other_mod_focus() {
+    static CAPTURED_CTX: std::sync::Mutex<Option<GameContext>> = std::sync::Mutex::new(None);
+    fn capture(ctx: GameContext) {
+        *CAPTURED_CTX.lock().unwrap() = Some(ctx);
+    }
+
+    let hub = OwnedTickHub::new(profile::RVA_SCRIPT_TICK);
+    let _reg = TickRegistration::attach_to_hub(&hub, capture).unwrap();
+    hub.dispatch_visit(
+        ScriptContextProof {
+            script_thread_addr: 0x3000,
+            vm_state: 1,
+            frame_stack_valid: true,
+            tls_valid: true,
+        },
+        1_000,
+        |_| {},
+    );
+    let ctx = CAPTURED_CTX.lock().unwrap().take().unwrap();
+
+    let mut dealers = DealersMod::new(Language::En);
+    let mut tracker = InputTracker::new();
+    let mut arbiter = InputArbiter::new();
+    let save = SaveIdentity { slot: 7, generation: 1 };
+    let player_pos = Point::new(-6406.0, 2615.1, 17.1);
+    let observed = [ObservedVehicle {
+        handle: 55,
+        model_hash: 0x4892_BE1F_9E76_DE37, // Banshee ($115,000)
+        position: Point::new(-6405.0, 2615.1, 17.1),
+        speed_mps: 0.0,
+        has_driver: false,
+    }];
+
+    // Frame 1: CareerGarage holds modal focus -> WalkInDealers MUST NOT consume E or buy.
+    assert!(arbiter.acquire_focus(ModNamespace::CareerGarage));
+    let mut snap1 = tracker.sample(KeyCode::InteractE.bit());
+    let mut debit_calls = 0u32;
+    let r1 = dealers.tick(
+        ctx,
+        &mut snap1,
+        &mut arbiter,
+        save,
+        player_pos,
+        &observed,
+        BankBalance(300_000),
+        false,
+        true,
+        true,
+        |amt| {
+            debit_calls += 1;
+            Some(300_000 - amt)
+        },
+        |_, _, _| Some(1),
+    );
+    assert!(r1.delivery.is_none());
+    assert_eq!(debit_calls, 0);
+
+    // Frame 2: Release focus, release key.
+    arbiter.release_focus(ModNamespace::CareerGarage);
+    let _ = tracker.sample(0);
+
+    // Frame 3: Press E -> buys ONCE.
+    let mut snap3 = tracker.sample(KeyCode::InteractE.bit());
+    let r3 = dealers.tick(
+        ctx,
+        &mut snap3,
+        &mut arbiter,
+        save,
+        player_pos,
+        &observed,
+        BankBalance(300_000),
+        false,
+        true,
+        true,
+        |amt| {
+            debit_calls += 1;
+            Some(300_000 - amt)
+        },
+        |_, _, _| Some(2),
+    );
+    assert!(r3.delivery.is_some());
+    assert_eq!(debit_calls, 1);
+
+    // Frame 4: E still held -> MUST NOT charge a second time.
+    let mut snap4 = tracker.sample(KeyCode::InteractE.bit());
+    let r4 = dealers.tick(
+        ctx,
+        &mut snap4,
+        &mut arbiter,
+        save,
+        player_pos,
+        &observed,
+        BankBalance(185_000),
+        false,
+        true,
+        true,
+        |amt| {
+            debit_calls += 1;
+            Some(185_000 - amt)
+        },
+        |_, _, _| Some(3),
+    );
+    assert!(r4.delivery.is_none());
+    assert_eq!(debit_calls, 1);
+}

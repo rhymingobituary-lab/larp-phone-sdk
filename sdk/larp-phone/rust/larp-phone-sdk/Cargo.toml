@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "larp-phone-sdk"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency Rust client SDK for GTA VI 1.0.2.1 native 3D smartphone apps via larp_phone_host.dll"
+license = "MIT"
+
+[dependencies]

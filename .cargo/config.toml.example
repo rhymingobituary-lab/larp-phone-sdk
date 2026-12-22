@@ -1,0 +1,17 @@
+# Example Cargo config for cross-compiling Windows x64 DLLs from Linux via `cargo-xwin` + `rust-lld`.
+# On native Windows with MSVC installed, you do NOT need this file — just run:
+#   cargo build --release --target x86_64-pc-windows-msvc --workspace
+#
+# On Linux, copy this file to `.cargo/config.toml` and point the `-L native=` paths to your
+# local `cargo-xwin` cache directory (e.g., `$HOME/.cache/cargo-xwin/xwin/...`).
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = [
+    "-C", "linker-flavor=lld-link",
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/ignore:4099",
+    "-L", "native=/path/to/cargo-xwin/xwin/crt/lib/x86_64",
+    "-L", "native=/path/to/cargo-xwin/xwin/sdk/lib/um/x86_64",
+    "-L", "native=/path/to/cargo-xwin/xwin/sdk/lib/ucrt/x86_64",
+]

@@ -1,0 +1,669 @@
+//! Checked GTA VI 1.0.2.1 native catalog, argument packing, and script-context-only invoker.
+//!
+//! All native handlers use 32-byte aligned argument (`[u64; 32]`) and result (`[u64; 16]`,
+//! 128-byte) scratch buffers to satisfy AVX2 `vmovaps`/`vmovups` writes observed in GTA VI
+//! 1.0.2.1 native handlers (documented in `docs/abi-audit.md` and `THIRD-PARTY.md`).
+
+use std::collections::HashMap;
+
+use crate::image::GameImage;
+
+/// Maximum number of 64-bit native argument slots supported by GTA VI 1.0.2.1.
+pub const MAX_NATIVE_ARGS: usize = 32;
+
+/// Number of 64-bit result scratch slots (128 bytes total) to safely accommodate struct
+/// returns written via AVX2 vector stores.
+pub const RESULT_SCRATCH_QWORDS: usize = 16;
+
+/// Verified 1.0.2.1 native hashes for the initial standalone mod runtime slice.
+pub mod hashes {
+    pub const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
+    pub const IS_PLAYER_CONTROL_ON: u64 = 0xBF30_72E0_CFFA_E89E;
+    pub const IS_PLAYER_PLAYING: u64 = 0x9355_1A73_4004_CA67;
+    pub const IS_PLAYER_DEAD: u64 = 0x9867_0C68_D163_C034;
+    pub const GET_ENTITY_COORDS: u64 = 0x6C66_0BB2_5792_A0F9;
+    pub const SET_ENTITY_COORDS: u64 = 0xF9F5_FD94_F97B_C258;
+    pub const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+    pub const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
+    pub const GET_ENTITY_SPEED: u64 = 0x5ACC_207E_0494_5AEF;
+    pub const GET_GAME_TIMER: u64 = 0x582C_0998_B098_1713;
+    pub const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
+    pub const GET_CLOCK_MINUTES: u64 = 0x47DC_2440_B1E9_DDCE;
+    pub const IS_MODEL_VALID: u64 = 0xF848_F103_C6D3_7271;
+    pub const IS_MODEL_A_VEHICLE: u64 = 0xD218_24F5_CAB0_9D98;
+    pub const HAS_MODEL_LOADED: u64 = 0x622A_2E49_ED7C_4747;
+    pub const REQUEST_MODEL: u64 = 0x9DB9_03CF_05D7_01C5;
+    pub const SET_MODEL_AS_NO_LONGER_NEEDED: u64 = 0xD742_B065_B526_9106;
+    pub const GET_CLOSEST_VEHICLE: u64 = 0xC9BA_E7E4_AD0B_A2FC;
+    pub const CREATE_VEHICLE_FROM_SETUP_ASYNC: u64 = 0xE964_9529_58DE_F7B3;
+    pub const BLIP_ADD_FOR_COORDS: u64 = 0x0969_2FFD_AAB2_62AC;
+    pub const REMOVE_BLIP: u64 = 0xB855_5AB5_0D3C_3625;
+    pub const SET_BLIP_SPRITE: u64 = 0xF812_ADA3_8B08_B2CD;
+    pub const BLIP_OVERRIDE_COLOUR: u64 = 0xB812_2E32_2D15_FD34;
+    pub const SET_NEW_WAYPOINT_AT_COORD: u64 = 0x43D5_F41A_ED04_7FF0;
+    pub const INIT_SCRIPTED_GPS_ROUTE_PARAMS: u64 = 0x899A_7A8A_EDA4_3CE7;
+    pub const START_SCRIPTED_GPS_ROUTE: u64 = 0x4099_BB3C_F947_ADCE;
+    pub const STOP_ROUTE_IN_GPS_SLOT: u64 = 0xFD65_655F_BAC6_75BE;
+    pub const SET_CURR_WEATHER_STATE: u64 = 0x5E21_92A2_05C1_C357;
+    pub const CLEAR_OVERRIDE_WEATHER: u64 = 0x9001_C33C_7F5C_670E;
+    pub const CLEAR_WEATHER_TYPE_PERSIST: u64 = 0xECE1_B516_27A2_01A3;
+    pub const SET_WEATHER_TYPE_FROZEN: u64 = 0x247E_EB50_28B5_3208;
+    pub const CLEAR_PLAYER_WANTED_LEVEL: u64 = 0x6D73_8559_B1B4_6693;
+    pub const GET_PLAYER_WANTED_LEVEL: u64 = 0xF674_0262_543A_CD06;
+    pub const GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE: u64 = 0x5F92_5840_40AF_FA8B;
+    pub const SET_TAXI_LIGHTS: u64 = 0x79C3_A6DD_968D_5E7B;
+    pub const IS_PED_IN_ANY_VEHICLE: u64 = 0xE2DA_35F4_6685_4298;
+    pub const GET_VEHICLE_PED_IS_IN: u64 = 0xE5D1_5782_9F6B_52FE;
+    pub const SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER: u64 = 0x12C6_863A_44A5_C057;
+    pub const SET_VEHICLE_IS_STOLEN: u64 = 0x200D_A365_93CD_037E;
+    pub const SET_VEHICLE_TRACKED_FOR_PLAYER: u64 = 0x965B_AB90_1B3D_392E;
+    pub const GET_CLOSEST_VEHICLE_NODE_WITH_HEADING: u64 = 0x34DB_CCAB_DC30_02B3;
+    pub const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
+}
+
+/// 16-byte GTA VI 1.0.2.1 entity handle (2 qword slots in `Gta6NativeCallCtx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct EntityHandle(pub [u64; 2]);
+
+impl EntityHandle {
+    pub const ZERO: Self = Self([0, 0]);
+
+    pub const fn is_valid(self) -> bool {
+        self.0[0] != 0 || self.0[1] != 0
+    }
+}
+
+/// Typed argument or return value for checked native calls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NativeValue {
+    Void,
+    Int(i32),
+    Uint(u32),
+    Float(f32),
+    Bool(bool),
+    /// 16-byte GTA VI 1.0.2.1 entity handle (occupies 2 qword slots).
+    Handle(EntityHandle),
+    Hash(u32),
+    /// 16-byte packed GTA VI 1.0.2.1 Vec3 (occupies 2 qword slots: `[x|y, z|0]`).
+    Vec3([f32; 3]),
+    U64(u64),
+}
+
+impl NativeValue {
+    /// Returns the number of 64-bit native argument slots occupied by this value.
+    pub const fn slot_count(&self) -> usize {
+        match self {
+            Self::Void => 0,
+            Self::Handle(_) | Self::Vec3(_) => 2,
+            _ => 1,
+        }
+    }
+
+    /// Encodes this value into `out` starting at `cursor`, returning the updated cursor.
+    pub fn pack_into(&self, out: &mut [u64; MAX_NATIVE_ARGS], cursor: usize) -> Result<usize, NativeError> {
+        let slots = self.slot_count();
+        if cursor.saturating_add(slots) > MAX_NATIVE_ARGS {
+            return Err(NativeError::TooManyArgs(cursor.saturating_add(slots)));
+        }
+        match *self {
+            Self::Void => Ok(cursor),
+            Self::Int(v) => {
+                out[cursor] = (v as u32) as u64;
+                Ok(cursor + 1)
+            }
+            Self::Uint(v) => {
+                out[cursor] = v as u64;
+                Ok(cursor + 1)
+            }
+            Self::Float(v) => {
+                out[cursor] = v.to_bits() as u64;
+                Ok(cursor + 1)
+            }
+            Self::Bool(v) => {
+                out[cursor] = u64::from(v);
+                Ok(cursor + 1)
+            }
+            Self::Handle(EntityHandle([lo, hi])) => {
+                out[cursor] = lo;
+                out[cursor + 1] = hi;
+                Ok(cursor + 2)
+            }
+            Self::Hash(v) => {
+                out[cursor] = v as u64;
+                Ok(cursor + 1)
+            }
+            Self::Vec3([x, y, z]) => {
+                out[cursor] = (x.to_bits() as u64) | ((y.to_bits() as u64) << 32);
+                out[cursor + 1] = z.to_bits() as u64;
+                Ok(cursor + 2)
+            }
+            Self::U64(v) => {
+                out[cursor] = v;
+                Ok(cursor + 1)
+            }
+        }
+    }
+}
+
+/// Return decoding shape expected for a native specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnKind {
+    Void,
+    Int,
+    Uint,
+    Float,
+    Bool,
+    Handle,
+    Hash,
+    Vec3,
+    U64,
+}
+
+impl ReturnKind {
+    /// Decodes a raw aligned result buffer produced by a native handler.
+    pub fn decode(&self, res: &[u64; RESULT_SCRATCH_QWORDS]) -> NativeValue {
+        match self {
+            Self::Void => NativeValue::Void,
+            Self::Int => NativeValue::Int((res[0] & 0xFFFF_FFFF) as u32 as i32),
+            Self::Uint => NativeValue::Uint((res[0] & 0xFFFF_FFFF) as u32),
+            Self::Float => NativeValue::Float(f32::from_bits((res[0] & 0xFFFF_FFFF) as u32)),
+            Self::Bool => NativeValue::Bool((res[0] & 0xFF) != 0),
+            Self::Handle => NativeValue::Handle(EntityHandle([res[0], res[1]])),
+            Self::Hash => NativeValue::Hash((res[0] & 0xFFFF_FFFF) as u32),
+            Self::Vec3 => NativeValue::Vec3([
+                f32::from_bits((res[0] & 0xFFFF_FFFF) as u32),
+                f32::from_bits((res[0] >> 32) as u32),
+                f32::from_bits((res[1] & 0xFFFF_FFFF) as u32),
+            ]),
+            Self::U64 => NativeValue::U64(res[0]),
+        }
+    }
+}
+
+/// Errors returned by checked native lookup or invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeError {
+    UnknownHash(u64),
+    WrongArgCount { expected: usize, actual: usize },
+    TooManyArgs(usize),
+    SignatureMismatch { hash: u64, rva: u32 },
+    NotInScriptContext,
+    ImageUnbound,
+    HandlerFaulted,
+    UnsupportedPlatform,
+}
+
+/// Verified build specification for one GTA VI 1.0.2.1 native handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeSpec {
+    pub hash: u64,
+    pub name: &'static str,
+    pub rva: u32,
+    pub expected_prologue: &'static [u8],
+    pub arg_slots: usize,
+    pub return_kind: ReturnKind,
+}
+
+/// Exact GTA VI 1.0.2.1 native call context layout expected by game handlers.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Gta6NativeCallCtx {
+    pub args: *mut u64,
+    pub result: *mut u64,
+    pub arg_count: i32,
+    pub reserved: i32,
+}
+
+/// 32-byte aligned argument buffer for AVX2-safe native invocation.
+#[repr(C, align(32))]
+pub struct AlignedArgs(pub [u64; MAX_NATIVE_ARGS]);
+
+/// 32-byte aligned 128-byte result buffer for AVX2-safe native invocation.
+#[repr(C, align(32))]
+pub struct AlignedResult(pub [u64; RESULT_SCRATCH_QWORDS]);
+
+/// Function pointer type of a GTA VI 1.0.2.1 native handler.
+pub type NativeHandlerFn = unsafe extern "C" fn(*mut Gta6NativeCallCtx);
+
+/// Verified 1.0.2.1 native specifications for the initial walk-in dealership slice.
+/// Every RVA and 8-byte prologue below was verified against local `game_scarlett_master.exe`
+/// (SHA-256 `e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993`).
+pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
+    NativeSpec {
+        hash: hashes::PLAYER_PED_ID,
+        name: "PLAYER::PLAYER_PED_ID",
+        rva: 0x0450_4480,
+        expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83],
+        arg_slots: 0,
+        return_kind: ReturnKind::Handle,
+    },
+    NativeSpec {
+        hash: hashes::IS_PLAYER_CONTROL_ON,
+        name: "PLAYER::IS_PLAYER_CONTROL_ON",
+        rva: 0x0450_3000,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::IS_PLAYER_PLAYING,
+        name: "PLAYER::IS_PLAYER_PLAYING",
+        rva: 0x0450_3310,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::IS_PLAYER_DEAD,
+        name: "PLAYER::IS_PLAYER_DEAD",
+        rva: 0x0450_3060,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::GET_ENTITY_COORDS,
+        name: "ENTITY::GET_ENTITY_COORDS",
+        rva: 0x03C0_9D00,
+        expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83],
+        arg_slots: 3, // 16-byte Handle (2) + bool alive (1)
+        return_kind: ReturnKind::Vec3,
+    },
+    NativeSpec {
+        hash: hashes::SET_ENTITY_COORDS,
+        name: "ENTITY::SET_ENTITY_COORDS",
+        rva: 0x03C1_3760,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x68, 0x83, 0x79],
+        arg_slots: 9, // Handle (2) + Vec3 (2) + 4 bools (4) + f32 (1)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_ENTITY_HEADING,
+        name: "ENTITY::GET_ENTITY_HEADING",
+        rva: 0x03C0_9ED0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10],
+        arg_slots: 2, // 16-byte Handle
+        return_kind: ReturnKind::Float,
+    },
+    NativeSpec {
+        hash: hashes::GET_ENTITY_MODEL,
+        name: "ENTITY::GET_ENTITY_MODEL",
+        rva: 0x03C0_A460,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 2, // 16-byte Handle
+        return_kind: ReturnKind::U64, // 64-bit MurmurHash3 model key
+    },
+    NativeSpec {
+        hash: hashes::GET_ENTITY_SPEED,
+        name: "ENTITY::GET_ENTITY_SPEED",
+        rva: 0x03C0_A900,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 2, // 16-byte Handle
+        return_kind: ReturnKind::Float,
+    },
+    NativeSpec {
+        hash: hashes::GET_GAME_TIMER,
+        name: "MISC::GET_GAME_TIMER",
+        rva: 0x03E8_5810,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x83, 0x79, 0x10],
+        arg_slots: 0,
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_CLOCK_HOURS,
+        name: "CLOCK::GET_CLOCK_HOURS",
+        rva: 0x03CD_0E10,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 0,
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_CLOCK_MINUTES,
+        name: "CLOCK::GET_CLOCK_MINUTES",
+        rva: 0x03CD_0E60,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 0,
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::IS_MODEL_VALID,
+        name: "STREAMING::IS_MODEL_VALID",
+        rva: 0x0445_F9B0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::IS_MODEL_A_VEHICLE,
+        name: "STREAMING::IS_MODEL_A_VEHICLE",
+        rva: 0x0446_0540,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::HAS_MODEL_LOADED,
+        name: "STREAMING::HAS_MODEL_LOADED",
+        rva: 0x0446_95E0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::REQUEST_MODEL,
+        name: "STREAMING::REQUEST_MODEL",
+        rva: 0x0446_1060,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1, // u64 model hash
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::SET_MODEL_AS_NO_LONGER_NEEDED,
+        name: "STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED",
+        rva: 0x0446_0770,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_CLOSEST_VEHICLE,
+        name: "VEHICLE::GET_CLOSEST_VEHICLE",
+        rva: 0x04A8_24C0,
+        expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x83],
+        arg_slots: 5, // packed Vec3 (2) + f32 radius (1) + u64 model (1) + i32 flags (1)
+        return_kind: ReturnKind::Handle,
+    },
+    NativeSpec {
+        hash: hashes::CREATE_VEHICLE_FROM_SETUP_ASYNC,
+        name: "VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC",
+        rva: 0x04A8_0260,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00],
+        arg_slots: 4,
+        return_kind: ReturnKind::U64,
+    },
+    NativeSpec {
+        hash: hashes::BLIP_ADD_FOR_COORDS,
+        name: "MAP::BLIP_ADD_FOR_COORDS",
+        rva: 0x044B_BFE0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 3, // u32 styleHash (1) + packed Vec3 (2)
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::REMOVE_BLIP,
+        name: "MAP::REMOVE_BLIP",
+        rva: 0x044C_2080,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::SET_BLIP_SPRITE,
+        name: "MAP::SET_BLIP_SPRITE",
+        rva: 0x044C_29C0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 3,
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::BLIP_OVERRIDE_COLOUR,
+        name: "MAP::_BLIP_OVERRIDE_COLOUR",
+        rva: 0x044B_C410,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 3, // i32 blip, bool enable, u32 colourHash
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::SET_NEW_WAYPOINT_AT_COORD,
+        name: "HUD::_SET_NEW_WAYPOINT_AT_COORD",
+        rva: 0x044C_3730,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 4, // UNPACKED f32 x, f32 y, f32 z, i32 flags (NOT packed Vec3!)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::INIT_SCRIPTED_GPS_ROUTE_PARAMS,
+        name: "PATH::_INIT_SCRIPTED_GPS_ROUTE_PARAMS",
+        rva: 0x03C0_D550,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1, // u64 pointer to cell containing params pointer
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::START_SCRIPTED_GPS_ROUTE,
+        name: "PATH::_START_SCRIPTED_GPS_ROUTE",
+        rva: 0x03C1_7180,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1, // u64 pointer to cell containing params pointer
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::STOP_ROUTE_IN_GPS_SLOT,
+        name: "PATH::_STOP_ROUTE_IN_GPS_SLOT",
+        rva: 0x03C1_7590,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1, // i32 slot (0..=255)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::SET_CURR_WEATHER_STATE,
+        name: "MISC::SET_CURR_WEATHER_STATE",
+        rva: 0x03E9_2010,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 4, // prev_hash(u32), next_hash(u32), blend(f32), frozen(bool)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::CLEAR_OVERRIDE_WEATHER,
+        name: "MISC::CLEAR_OVERRIDE_WEATHER",
+        rva: 0x03E8_30B0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x83, 0x79, 0x10],
+        arg_slots: 0,
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::CLEAR_WEATHER_TYPE_PERSIST,
+        name: "MISC::CLEAR_WEATHER_TYPE_PERSIST",
+        rva: 0x03E8_3470,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x83, 0x79, 0x10],
+        arg_slots: 0,
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::SET_WEATHER_TYPE_FROZEN,
+        name: "MISC::_SET_WEATHER_TYPE_FROZEN",
+        rva: 0x03E9_1FC0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
+        arg_slots: 1,
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::CLEAR_PLAYER_WANTED_LEVEL,
+        name: "PLAYER::CLEAR_PLAYER_WANTED_LEVEL",
+        rva: 0x03E8_3400,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10],
+        arg_slots: 2, // 16-byte Ped Handle
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_PLAYER_WANTED_LEVEL,
+        name: "PLAYER::GET_PLAYER_WANTED_LEVEL",
+        rva: 0x03E8_85A0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10],
+        arg_slots: 2, // 16-byte Ped Handle
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE,
+        name: "VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE",
+        rva: 0x04A8_2780,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 3, // 16-byte Vehicle Handle (2) + u32 slotHash (1)
+        return_kind: ReturnKind::Uint, // mod item hash; 0 = slot empty, u32::MAX = no such vehicle
+    },
+    NativeSpec {
+        hash: hashes::SET_TAXI_LIGHTS,
+        name: "VEHICLE::SET_TAXI_LIGHTS",
+        rva: 0x04A9_1550,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 3, // 16-byte Vehicle Handle (2) + bool on (1)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::IS_PED_IN_ANY_VEHICLE,
+        name: "PED::IS_PED_IN_ANY_VEHICLE",
+        rva: 0x04BF_5E90,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 5, // 16-byte Ped Handle (2) + 3 bools (3)
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::GET_VEHICLE_PED_IS_IN,
+        name: "PED::GET_VEHICLE_PED_IS_IN",
+        rva: 0x04BF_5050,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 3, // 16-byte Ped Handle (2) + bool includeLastVehicle (1)
+        return_kind: ReturnKind::Handle,
+    },
+    NativeSpec {
+        hash: hashes::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER,
+        name: "VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER",
+        rva: 0x04A9_35A0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 3, // 16-byte Vehicle Handle (2) + bool owned (1)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::SET_VEHICLE_IS_STOLEN,
+        name: "VEHICLE::SET_VEHICLE_IS_STOLEN",
+        rva: 0x04A9_3AF0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 3, // 16-byte Vehicle Handle (2) + bool stolen (1)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::SET_VEHICLE_TRACKED_FOR_PLAYER,
+        name: "VEHICLE::_SET_VEHICLE_TRACKED_FOR_PLAYER",
+        rva: 0x04A9_4AF0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 3, // 16-byte Vehicle Handle (2) + bool tracked (1)
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING,
+        name: "PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING",
+        rva: 0x0445_DBE0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 5, // packed Vec3 (2) + aligned outPos* (1) + f32* outHeadingRad (1) + i32 flags (1)
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::SET_ENTITY_AS_MISSION_ENTITY,
+        name: "ENTITY::SET_ENTITY_AS_MISSION_ENTITY",
+        rva: 0x03C1_2F00,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79],
+        arg_slots: 4, // 16-byte Entity Handle (2) + bool scriptHostObject (1) + bool grabFromOtherScript (1)
+        return_kind: ReturnKind::Void,
+    },
+];
+
+/// Packs a slice of [`NativeValue`] arguments into a 32-byte aligned buffer, validating
+/// the exact expected slot count.
+pub fn pack_args(args: &[NativeValue], expected_slots: usize) -> Result<(AlignedArgs, usize), NativeError> {
+    let mut buf = AlignedArgs([0u64; MAX_NATIVE_ARGS]);
+    let mut cursor = 0usize;
+    for arg in args {
+        cursor = arg.pack_into(&mut buf.0, cursor)?;
+    }
+    if cursor != expected_slots {
+        return Err(NativeError::WrongArgCount {
+            expected: expected_slots,
+            actual: cursor,
+        });
+    }
+    Ok((buf, cursor))
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedEntry {
+    spec: NativeSpec,
+    handler: NativeHandlerFn,
+}
+
+/// Verified hash-to-handler registry that refuses unknown hashes, wrong argument counts,
+/// mismatched handler prologues, and calls outside a validated script context.
+pub struct NativeRegistry {
+    entries: HashMap<u64, ResolvedEntry>,
+}
+
+impl NativeRegistry {
+    /// Creates an empty registry (for custom registration or unit tests).
+    pub fn empty() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Resolves and prologue-verifies every [`NativeSpec`] in `specs` against a validated
+    /// [`GameImage`]. Any signature mismatch rejects the entire bind.
+    pub fn bind_from_image(image: &GameImage, specs: &[NativeSpec]) -> Result<Self, NativeError> {
+        let mut reg = Self::empty();
+        for &spec in specs {
+            let ptr = image
+                .check(spec.rva, spec.expected_prologue)
+                .map_err(|_| NativeError::SignatureMismatch {
+                    hash: spec.hash,
+                    rva: spec.rva,
+                })?;
+            // SAFETY: `ptr` points inside the validated executable `.text` section of the
+            // pinned GTA VI 1.0.2.1 image and matched its audited prologue bytes.
+            let handler: NativeHandlerFn = unsafe { std::mem::transmute(ptr.as_ptr()) };
+            reg.entries.insert(spec.hash, ResolvedEntry { spec, handler });
+        }
+        Ok(reg)
+    }
+
+    /// Registers a mock or verified native handler explicitly (used in offline host tests).
+    pub fn register_handler(&mut self, spec: NativeSpec, handler: NativeHandlerFn) {
+        self.entries.insert(spec.hash, ResolvedEntry { spec, handler });
+    }
+
+    /// Looks up the verified [`NativeSpec`] for `hash`.
+    pub fn spec(&self, hash: u64) -> Option<&NativeSpec> {
+        self.entries.get(&hash).map(|e| &e.spec)
+    }
+
+    /// Invokes a verified native handler, requiring `in_script_context == true`.
+    pub fn invoke(
+        &self,
+        in_script_context: bool,
+        hash: u64,
+        args: &[NativeValue],
+    ) -> Result<NativeValue, NativeError> {
+        if !in_script_context {
+            return Err(NativeError::NotInScriptContext);
+        }
+        let entry = self
+            .entries
+            .get(&hash)
+            .ok_or(NativeError::UnknownHash(hash))?;
+
+        let (mut aligned_args, count) = pack_args(args, entry.spec.arg_slots)?;
+        let mut aligned_result = AlignedResult([0u64; RESULT_SCRATCH_QWORDS]);
+
+        let mut call_ctx = Gta6NativeCallCtx {
+            args: aligned_args.0.as_mut_ptr(),
+            result: aligned_result.0.as_mut_ptr(),
+            arg_count: count as i32,
+            reserved: 0,
+        };
+
+        // SAFETY: `in_script_context` was checked above; `args` and `result` are 32-byte
+        // aligned scratch buffers of 32 and 16 qwords respectively; handler was verified.
+        unsafe {
+            (entry.handler)(&mut call_ctx);
+        }
+
+        Ok(entry.spec.return_kind.decode(&aligned_result.0))
+    }
+}

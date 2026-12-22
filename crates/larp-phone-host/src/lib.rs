@@ -1,0 +1,246 @@
+//! Reusable GTA VI 1.0.2.1 3D Smartphone Host Runtime (`larp_phone_host.dll`).
+//!
+//! Drop `larp_phone_host.dll` into `Larp/mods/` alongside any third-party C, C++, or Rust mod
+//! DLL. Third-party mods discover it dynamically via:
+//!
+//! ```c
+//! HMODULE host = GetModuleHandleW(L"larp_phone_host.dll");
+//! larp_phone_get_api_v1_fn get_api =
+//!     (larp_phone_get_api_v1_fn)GetProcAddress(host, "larp_phone_get_api_v1");
+//! const LarpPhoneApiV1* phone = get_api ? get_api() : NULL;
+//! ```
+//!
+//! Automatically shares GTA VI's single `OwnedTickHub` and `SharedNativePhone` hook set so
+//! multiple independent mods coexist on Jason/Lucia's 3D smartphone with zero hook conflicts.
+
+use std::ffi::c_char;
+
+use larp_native::native_phone::{LarpPhoneListC, LarpPhoneSplashC};
+use larp_native::phone_ui::{PHONE_H, PHONE_W};
+
+/// Current C-ABI contract version for [`LarpPhoneApiV1`].
+pub const LARP_PHONE_ABI_VERSION: u32 = 1;
+
+/// Stable C-ABI vtable exported by `larp_phone_host.dll` via `larp_phone_get_api_v1`.
+#[repr(C)]
+pub struct LarpPhoneApiV1 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub icon_size: u32,
+    pub safe_top_px: u32,
+    pub is_ready: extern "C" fn() -> u8,
+    pub is_phone_open: extern "C" fn() -> u8,
+    pub is_app_open: extern "C" fn() -> u8,
+    pub register_app: unsafe extern "C" fn(
+        name_utf8: *const c_char,
+        icon_rgba_128x128: *const u8,
+        accent_top_rgb: u32,
+        accent_bottom_rgb: u32,
+        order: u32,
+    ) -> u8,
+    pub poll_launch: extern "C" fn(handle: u8) -> u8,
+    pub set_app_open: extern "C" fn(handle: u8, open: u8),
+    pub poll_input: extern "C" fn(handle: u8) -> u32,
+    pub upload_screen_rgba:
+        unsafe extern "C" fn(handle: u8, rgba: *const u8, width: u32, height: u32) -> u8,
+    pub render_list_screen: unsafe extern "C" fn(handle: u8, desc: *const LarpPhoneListC) -> u8,
+    pub render_splash_screen:
+        unsafe extern "C" fn(handle: u8, desc: *const LarpPhoneSplashC) -> u8,
+}
+
+// SAFETY: Function pointers and constants are immutable for the lifetime of the DLL.
+unsafe impl Sync for LarpPhoneApiV1 {}
+
+static HOST_API_V1: LarpPhoneApiV1 = LarpPhoneApiV1 {
+    abi_version: LARP_PHONE_ABI_VERSION,
+    struct_size: std::mem::size_of::<LarpPhoneApiV1>() as u32,
+    canvas_width: PHONE_W as u32,
+    canvas_height: PHONE_H as u32,
+    icon_size: 128,
+    safe_top_px: 264,
+    is_ready: api_is_ready,
+    is_phone_open: api_is_phone_open,
+    is_app_open: api_is_app_open,
+    register_app: api_register_app,
+    poll_launch: api_poll_launch,
+    set_app_open: api_set_app_open,
+    poll_input: api_poll_input,
+    upload_screen_rgba: api_upload_screen_rgba,
+    render_list_screen: api_render_list_screen,
+    render_splash_screen: api_render_splash_screen,
+};
+
+/// Returns the process-local [`LarpPhoneApiV1`] function table.
+#[no_mangle]
+pub extern "C" fn larp_phone_get_api_v1() -> *const LarpPhoneApiV1 {
+    &HOST_API_V1 as *const LarpPhoneApiV1
+}
+
+#[cfg(windows)]
+mod win_host {
+    use std::sync::{Mutex, OnceLock};
+
+    use larp_native::image::GameImage;
+    use larp_native::input::{sample_live_key_mask, InputTracker, KeyCode};
+    use larp_native::native_phone::SharedNativePhone;
+    use larp_native::tick::{GameContext, TickRegistration};
+
+    pub(super) struct HostRuntime {
+        pub(super) phone: &'static SharedNativePhone,
+        tracker: Mutex<InputTracker>,
+        _tick: TickRegistration,
+    }
+
+    unsafe impl Sync for HostRuntime {}
+    unsafe impl Send for HostRuntime {}
+
+    static HOST_RT: OnceLock<HostRuntime> = OnceLock::new();
+
+    pub(super) fn active_phone() -> Option<&'static SharedNativePhone> {
+        HOST_RT.get().map(|rt| rt.phone)
+    }
+
+    fn on_host_tick(ctx: GameContext) {
+        let Some(rt) = HOST_RT.get() else {
+            return;
+        };
+        let (up_held, down_held) = if let Ok(mut tr) = rt.tracker.try_lock() {
+            let snap = tr.sample(sample_live_key_mask());
+            (
+                snap.edge(KeyCode::Up).down || snap.edge(KeyCode::PadUp).down,
+                snap.edge(KeyCode::Down).down || snap.edge(KeyCode::PadDown).down,
+            )
+        } else {
+            (false, false)
+        };
+        rt.phone.tick(ctx.tick_number(), up_held, down_held);
+    }
+
+    pub(super) fn start_host(image: GameImage) {
+        let Ok(tick) = TickRegistration::install(&image, on_host_tick) else {
+            return;
+        };
+        let Some(hub) = tick.hub() else {
+            return;
+        };
+        let Some(phone) = SharedNativePhone::get_or_init(
+            hub,
+            image.base().as_ptr() as usize,
+            image.size_of_image(),
+        ) else {
+            return;
+        };
+        let _ = HOST_RT.set(HostRuntime {
+            phone,
+            tracker: Mutex::new(InputTracker::new()),
+            _tick: tick,
+        });
+    }
+}
+
+#[cfg(not(windows))]
+mod win_host {
+    use larp_native::native_phone::SharedNativePhone;
+
+    pub(super) fn active_phone() -> Option<&'static SharedNativePhone> {
+        None
+    }
+}
+
+extern "C" fn api_is_ready() -> u8 {
+    u8::from(win_host::active_phone().is_some())
+}
+
+extern "C" fn api_is_phone_open() -> u8 {
+    u8::from(win_host::active_phone().is_some_and(|p| p.is_phone_open()))
+}
+
+extern "C" fn api_is_app_open() -> u8 {
+    u8::from(win_host::active_phone().is_some_and(|p| p.is_app_open()))
+}
+
+unsafe extern "C" fn api_register_app(
+    name_utf8: *const c_char,
+    icon_rgba_128x128: *const u8,
+    accent_top_rgb: u32,
+    accent_bottom_rgb: u32,
+    order: u32,
+) -> u8 {
+    let Some(p) = win_host::active_phone() else {
+        return 0;
+    };
+    unsafe {
+        p.register_custom_app(
+            name_utf8,
+            icon_rgba_128x128,
+            accent_top_rgb,
+            accent_bottom_rgb,
+            order,
+        )
+    }
+}
+
+extern "C" fn api_poll_launch(handle: u8) -> u8 {
+    u8::from(win_host::active_phone().is_some_and(|p| p.poll_launch_handle(handle)))
+}
+
+extern "C" fn api_set_app_open(handle: u8, open: u8) {
+    if let Some(p) = win_host::active_phone() {
+        p.set_app_open_handle(handle, open != 0);
+    }
+}
+
+extern "C" fn api_poll_input(handle: u8) -> u32 {
+    win_host::active_phone()
+        .map(|p| p.poll_input_handle(handle))
+        .unwrap_or(0)
+}
+
+unsafe extern "C" fn api_upload_screen_rgba(
+    handle: u8,
+    rgba: *const u8,
+    width: u32,
+    height: u32,
+) -> u8 {
+    let Some(p) = win_host::active_phone() else {
+        return 0;
+    };
+    u8::from(unsafe { p.upload_app_screen_handle(handle, rgba, width, height) })
+}
+
+unsafe extern "C" fn api_render_list_screen(handle: u8, desc: *const LarpPhoneListC) -> u8 {
+    let Some(p) = win_host::active_phone() else {
+        return 0;
+    };
+    u8::from(unsafe { p.render_list_screen_handle(handle, desc) })
+}
+
+unsafe extern "C" fn api_render_splash_screen(handle: u8, desc: *const LarpPhoneSplashC) -> u8 {
+    let Some(p) = win_host::active_phone() else {
+        return 0;
+    };
+    u8::from(unsafe { p.render_splash_screen_handle(handle, desc) })
+}
+
+#[cfg(windows)]
+larp_native::define_dll_entry!(win_host::start_host);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exported_v1_api_reports_valid_abi_and_dimensions() {
+        let ptr = larp_phone_get_api_v1();
+        assert!(!ptr.is_null());
+        let api = unsafe { &*ptr };
+        assert_eq!(api.abi_version, LARP_PHONE_ABI_VERSION);
+        assert_eq!(api.struct_size as usize, std::mem::size_of::<LarpPhoneApiV1>());
+        assert_eq!(api.canvas_width, 512);
+        assert_eq!(api.canvas_height, 1024);
+        assert_eq!(api.icon_size, 128);
+        assert_eq!(api.safe_top_px, 264);
+    }
+}
