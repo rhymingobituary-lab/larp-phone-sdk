@@ -79,6 +79,7 @@ pub mod hashes {
     pub const END_LAW_RESPONSE_FOR_PED: u64 = 0x9016_459C_981F_F906;
     /// Also while there are no stars: the police look into something first.
     pub const HAS_LAW_WANTED_INCIDENT_FOR_PED: u64 = 0xF0A0_B942_B6F7_1A39;
+    pub const IS_THIS_MODEL_A_BOAT: u64 = 0xA48B_C4EA_8663_0383;
     pub const GET_WATER_HEIGHT_NO_WAVES: u64 = 0x5D9D_3FC0_230C_96F5;
     pub const GET_PED_NEARBY_VEHICLES: u64 = 0x05DE_F27D_3007_9634;
     pub const GET_POSITION_BY_SIDE_OF_ROAD: u64 = 0x737F_F61B_E90B_904E;
@@ -722,6 +723,14 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         rva: 0x03E8_8F40,
         expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x5C, 0x48],
         arg_slots: 3, // ped (2) + kind of law, 0 for the police
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::IS_THIS_MODEL_A_BOAT,
+        name: "VEHICLE::IS_THIS_MODEL_A_BOAT",
+        rva: 0x04A8_97E0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x32, 0x48],
+        arg_slots: 1, // u64 model hash
         return_kind: ReturnKind::Bool,
     },
     NativeSpec {

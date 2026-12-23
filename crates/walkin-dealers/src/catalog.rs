@@ -124,7 +124,6 @@ pub const VERIFIED_VEHICLES: &[ModelOffer] = &[
     // SUVs
     ModelOffer { model_name: "baller8", model_hash: 0x4099_2EE4_E6B8_203D, display_name: "Gallivanter Baller ST-D", brand: "Gallivanter", class: VehicleClass::Suv, price: 118_000, seats: 4, top_speed_mph: 152 },
     ModelOffer { model_name: "contender", model_hash: 0xDEAC_7974_8CD8_CB2C, display_name: "Karin Contender", brand: "Karin", class: VehicleClass::Suv, price: 62_000, seats: 4, top_speed_mph: 136 },
-    ModelOffer { model_name: "hemming", model_hash: 0x743D_62FA_BE07_D567, display_name: "Rugger Hemming", brand: "Rugger", class: VehicleClass::Suv, price: 49_000, seats: 4, top_speed_mph: 134 },
     ModelOffer { model_name: "reclaimer", model_hash: 0x2C53_994D_504C_B073, display_name: "Vapid Reclaimer", brand: "Vapid", class: VehicleClass::Suv, price: 58_000, seats: 4, top_speed_mph: 140 },
     ModelOffer { model_name: "reclaimerclassic", model_hash: 0x272C_FEA2_B47C_0A26, display_name: "'70 Vapid Reclaimer", brand: "Vapid", class: VehicleClass::Suv, price: 44_000, seats: 4, top_speed_mph: 126 },
     // Off-Road
@@ -136,8 +135,6 @@ pub const VERIFIED_VEHICLES: &[ModelOffer] = &[
     ModelOffer { model_name: "sandking_4dr", model_hash: 0x5414_B212_485D_F7C9, display_name: "Vapid Sandking XL", brand: "Vapid", class: VehicleClass::OffRoad, price: 54_000, seats: 4, top_speed_mph: 130 },
     // Sedans
     ModelOffer { model_name: "stanierg2", model_hash: 0xBF0A_70C5_2349_C98F, display_name: "Vapid Stanier G2", brand: "Vapid", class: VehicleClass::Sedan, price: 28_000, seats: 4, top_speed_mph: 132 },
-    ModelOffer { model_name: "fortune", model_hash: 0x14B8_68D4_1CBF_2B96, display_name: "Rugger Fortune", brand: "Rugger", class: VehicleClass::Sedan, price: 32_000, seats: 4, top_speed_mph: 130 },
-    ModelOffer { model_name: "cretacean", model_hash: 0xEB82_3EA1_DAEE_0460, display_name: "Rugger Cretacean", brand: "Rugger", class: VehicleClass::Sedan, price: 36_000, seats: 4, top_speed_mph: 134 },
     // Motorcycles
     ModelOffer { model_name: "sanchez", model_hash: 0x10D3_23D5_55AC_74DB, display_name: "Maibatsu Sanchez", brand: "Maibatsu", class: VehicleClass::Motorcycle, price: 14_500, seats: 2, top_speed_mph: 116 },
     ModelOffer { model_name: "double", model_hash: 0xBBE5_73F0_B7DA_49A8, display_name: "Dinka Double-T", brand: "Dinka", class: VehicleClass::Motorcycle, price: 28_500, seats: 2, top_speed_mph: 162 },
@@ -145,12 +142,26 @@ pub const VERIFIED_VEHICLES: &[ModelOffer] = &[
 ];
 
 /// Boats and aircraft, on a tab of their own. Their seats and speeds are not known, so they are 0 and
-/// not shown.
+/// not shown. Not all of them need be in the game: see [`only_in_game`].
 pub const BOATS_AND_AIRCRAFT: &[ModelOffer] = &[
     ModelOffer { model_name: "airgator", model_hash: 0x1088_0FEC_5B24_5C35, display_name: "Airgator Airboat 09", brand: "Airgator", class: VehicleClass::Boat, price: 64_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "jetmax", model_hash: 0x71C4_65A1_4056_5342, display_name: "Shitzu Jetmax", brand: "Shitzu", class: VehicleClass::Boat, price: 145_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "pontoon", model_hash: 0x7864_97C0_8FD0_81F8, display_name: "Hulls Pontoon", brand: "Hulls", class: VehicleClass::Boat, price: 52_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "seacab", model_hash: 0x0040_8EAD_CA42_BEF4, display_name: "Hulls Seacab", brand: "Hulls", class: VehicleClass::Boat, price: 98_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "fortune", model_hash: 0x14B8_68D4_1CBF_2B96, display_name: "Rugger Fortune", brand: "Rugger", class: VehicleClass::Boat, price: 88_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "cretacean", model_hash: 0xEB82_3EA1_DAEE_0460, display_name: "Rugger Cretacean", brand: "Rugger", class: VehicleClass::Boat, price: 76_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "hemming", model_hash: 0x743D_62FA_BE07_D567, display_name: "Rugger Hemming", brand: "Rugger", class: VehicleClass::Boat, price: 82_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "rhode", model_hash: 0x9B5F_FA9D_722E_F2D7, display_name: "Rugger Rhode", brand: "Rugger", class: VehicleClass::Boat, price: 94_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "dinghy", model_hash: 0xCA0D_7CD2_9165_7C2A, display_name: "Dingus Como", brand: "Dingus", class: VehicleClass::Boat, price: 24_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "nepa", model_hash: 0x32C2_9D59_D28A_CF7A, display_name: "Dingus Nepa", brand: "Dingus", class: VehicleClass::Boat, price: 28_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "azure", model_hash: 0x56A1_339A_B42C_C155, display_name: "Seashark Azure", brand: "Seashark", class: VehicleClass::Boat, price: 17_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "sedna", model_hash: 0x5C11_A6E0_1395_A464, display_name: "Seashark Sedna", brand: "Seashark", class: VehicleClass::Boat, price: 19_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "squalo", model_hash: 0x1894_B0C6_83E7_E218, display_name: "Shitzu Squalo", brand: "Shitzu", class: VehicleClass::Boat, price: 120_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "speeder700gt", model_hash: 0xEED9_24E1_31E0_F119, display_name: "Speeder 700 GT", brand: "Speeder", class: VehicleClass::Boat, price: 165_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "marquis", model_hash: 0xBACE_FD45_7E06_5833, display_name: "Calder Marquis", brand: "Calder", class: VehicleClass::Boat, price: 210_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "dibnah", model_hash: 0x253F_4593_66E7_DC59, display_name: "Calder Dibnah", brand: "Calder", class: VehicleClass::Boat, price: 68_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "yakuruna", model_hash: 0x13BE_53D0_08CE_965F, display_name: "Calder Yakuruna", brand: "Calder", class: VehicleClass::Boat, price: 72_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "flatdeck", model_hash: 0xC5BD_5234_49A9_3C6F, display_name: "Hulls Flatdeck", brand: "Hulls", class: VehicleClass::Boat, price: 46_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "maverick", model_hash: 0x7261_F9EA_A39B_720E, display_name: "Buckingham Maverick", brand: "Buckingham", class: VehicleClass::Helicopter, price: 780_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "buzzard", model_hash: 0x964E_35F7_7D2E_6F77, display_name: "Bottcher Buzzard", brand: "Bottcher", class: VehicleClass::Helicopter, price: 1_250_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "dodo", model_hash: 0xAFBE_2516_20DA_F34D, display_name: "Mammoth Dodo", brand: "Mammoth", class: VehicleClass::Plane, price: 460_000, seats: 0, top_speed_mph: 0 },
@@ -158,6 +169,11 @@ pub const BOATS_AND_AIRCRAFT: &[ModelOffer] = &[
     ModelOffer { model_name: "shamal", model_hash: 0xA12D_0ADF_B58E_0BC1, display_name: "Buckingham Shamal", brand: "Buckingham", class: VehicleClass::Plane, price: 1_150_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "nimbus", model_hash: 0xE083_1068_7813_3705, display_name: "Lapwing Nimbus", brand: "Lapwing", class: VehicleClass::Plane, price: 1_650_000, seats: 0, top_speed_mph: 0 },
 ];
+
+/// The offers the game has a model for. A name in its code is no proof of one: the Jetmax has none.
+pub fn only_in_game(offers: &[ModelOffer], is_in_game: impl Fn(u64) -> bool) -> Vec<ModelOffer> {
+    offers.iter().copied().filter(|offer| is_in_game(offer.model_hash)).collect()
+}
 
 /// What the vehicle of this model needs around it, if it is a boat or an aircraft.
 pub fn craft_of(model_hash: u64) -> Option<Craft> {
@@ -288,6 +304,17 @@ impl DealerCatalog {
         Ok(())
     }
 
+    /// Takes what the game has no model for off sale. If that is everything, the answer is not
+    /// believed and all stays: false is returned.
+    pub fn keep_only_in_game(&mut self, is_in_game: impl Fn(u64) -> bool) -> bool {
+        let kept = only_in_game(&self.offers, is_in_game);
+        if kept.is_empty() {
+            return false;
+        }
+        self.offers = kept;
+        true
+    }
+
     pub fn dealers(&self) -> &[DealerLocation] {
         &self.dealers
     }
@@ -335,5 +362,33 @@ impl DealerCatalog {
     /// Looks up a purchasable offer by its verified 64-bit model hash.
     pub fn offer_by_hash(&self, hash: u64) -> Option<ModelOffer> {
         self.offers.iter().copied().find(|o| o.model_hash == hash)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_the_game_has_is_for_sale() {
+        let mut catalog = DealerCatalog::default_leonida();
+        let (gone, stays) = (VERIFIED_VEHICLES[0], VERIFIED_VEHICLES[1]);
+        assert!(catalog.keep_only_in_game(|hash| hash != gone.model_hash));
+        assert_eq!(catalog.offer_by_hash(gone.model_hash), None);
+        assert_eq!(catalog.offer_by_hash(stays.model_hash), Some(stays));
+    }
+
+    #[test]
+    fn an_answer_that_leaves_no_car_is_not_believed() {
+        let mut catalog = DealerCatalog::default_leonida();
+        assert!(!catalog.keep_only_in_game(|_| false));
+        assert_eq!(catalog.filter(None, None).len(), VERIFIED_VEHICLES.len());
+    }
+
+    #[test]
+    fn nothing_is_listed_twice() {
+        let all: Vec<_> = VERIFIED_VEHICLES.iter().chain(BOATS_AND_AIRCRAFT).copied().collect();
+        assert_eq!(DealerCatalog::from_parts(Vec::new(), all).map(|_| ()), Ok(()));
+        assert!(BOATS_AND_AIRCRAFT.iter().all(|offer| offer.class.craft().is_some()));
     }
 }

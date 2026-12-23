@@ -57,6 +57,14 @@ impl OwnedFleet {
         car
     }
 
+    /// The fleet without the vehicle of this id, and that vehicle.
+    pub fn without(&self, id: u64) -> Option<(Self, OwnedCar)> {
+        let mut rest = self.clone();
+        let at = rest.cars.iter().position(|car| car.id == id)?;
+        let car = rest.cars.remove(at);
+        Some((rest, car))
+    }
+
     pub fn save(
         &self,
         store: &SidecarStore,
@@ -142,6 +150,16 @@ impl OwnedFleet {
 mod tests {
     use super::*;
     use crate::catalog::VERIFIED_VEHICLES;
+
+    #[test]
+    fn a_vehicle_handed_back_leaves_the_others_alone() {
+        let mut fleet = OwnedFleet::new();
+        let ids: Vec<u64> = VERIFIED_VEHICLES.iter().take(3).map(|&o| fleet.record_purchase(o, o.price).id).collect();
+        let (rest, car) = fleet.without(ids[1]).unwrap();
+        assert_eq!((car.id, car.paid_price), (ids[1], VERIFIED_VEHICLES[1].price));
+        assert_eq!(rest.cars().iter().map(|car| car.id).collect::<Vec<_>>(), [ids[0], ids[2]]);
+        assert!(rest.without(ids[1]).is_none(), "only once");
+    }
 
     #[test]
     fn owned_fleet_persists_unlimited_cars_across_reloads() {

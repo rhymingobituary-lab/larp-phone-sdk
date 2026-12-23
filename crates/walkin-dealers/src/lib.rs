@@ -432,6 +432,61 @@ mod win_entry {
     const TAB_DEALERS: usize = 3;
     const TABS: [&str; 4] = ["Cars", "Air/Sea", "My Garage", "Dealers"];
 
+    /// Whether the game has this vehicle, or None if it could not be asked.
+    fn is_in_game(ctx: GameContext, rt: &LiveRuntime, model_hash: u64) -> Option<bool> {
+        let ask = |native| match ctx.call(&rt.registry, native, &[NativeValue::U64(model_hash)]) {
+            Ok(NativeValue::Bool(answer)) => Some(answer),
+            _ => None,
+        };
+        Some(ask(hashes::IS_MODEL_VALID)? && ask(hashes::IS_MODEL_A_VEHICLE)?)
+    }
+
+    /// Takes what the game does not have off sale, and logs what that is.
+    fn sell_only_in_game(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState) {
+        use crate::catalog::{only_in_game, ModelOffer, BOATS_AND_AIRCRAFT, VERIFIED_VEHICLES};
+        let has = |hash| is_in_game(ctx, rt, hash).unwrap_or(true);
+        if !st.mod_state.catalog.keep_only_in_game(has) {
+            rt.logger.warn("the game says it has none of our cars: not believed, all stay for sale");
+            return;
+        }
+        st.craft_offers = only_in_game(BOATS_AND_AIRCRAFT, has);
+        st.craft_selected = 0;
+        st.mod_state.selected_index = 0;
+        let all = || VERIFIED_VEHICLES.iter().chain(BOATS_AND_AIRCRAFT);
+        let names = |pick: &dyn Fn(&ModelOffer) -> bool| {
+            all().filter(|&offer| pick(offer)).map(|offer| offer.model_name).collect::<Vec<_>>().join(", ")
+        };
+        let is_boat = |hash| {
+            ctx.call(&rt.registry, hashes::IS_THIS_MODEL_A_BOAT, &[NativeValue::U64(hash)]) == Ok(NativeValue::Bool(true))
+        };
+        let is_listed_wrong = |offer: &ModelOffer| {
+            has(offer.model_hash) && is_boat(offer.model_hash) != (offer.class == crate::catalog::VehicleClass::Boat)
+        };
+        rt.logger.info(&format!("boats and aircraft in the game: {}", names(&|o| o.class.craft().is_some() && has(o.model_hash))));
+        rt.logger.info(&format!("not in the game, so not for sale: {}", names(&|o| !has(o.model_hash))));
+        rt.logger.info(&format!("boats listed as something else, or the other way round: {}", names(&is_listed_wrong)));
+    }
+
+    /// Takes back a vehicle the game does not have, for what was paid. Off the list first, so that it
+    /// can never be paid back twice.
+    fn refund(rt: &LiveRuntime, st: &mut LiveState, save_id: SaveIdentity, car_id: u64) {
+        let Some((rest, car)) = st.mod_state.fleet.without(car_id) else {
+            return;
+        };
+        let msg = if rest.save(&st.store, save_id, save_id).is_err() {
+            "Not in this game version. Refund failed".to_string()
+        } else if rt.bank.and_then(|bank| unsafe { bank.apply_bank_delta(car.paid_price as i64) }).is_some() {
+            st.mod_state.fleet = rest;
+            st.fleet_selected = 0;
+            format!("Not in this game version. ${} refunded", car.paid_price)
+        } else {
+            let _ = st.mod_state.fleet.save(&st.store, save_id, save_id);
+            "Not in this game version. Refund failed".to_string()
+        };
+        rt.logger.info(&format!("handing back {} (${}): {msg}", car.display_name, car.paid_price));
+        send_notice(rt, st, msg);
+    }
+
     /// Where to put the player's vehicle near them, or why it stays in the garage.
     fn placement_near(
         ctx: GameContext,
@@ -467,6 +522,8 @@ mod win_entry {
         /// One of [`TABS`].
         phone_tab: usize,
         craft_selected: usize,
+        /// The boats and aircraft for sale: those the game has, once it was asked.
+        craft_offers: Vec<crate::catalog::ModelOffer>,
         fleet_selected: usize,
         dealer_selected: usize,
         delivery_choice_offer: Option<crate::catalog::ModelOffer>,
@@ -582,6 +639,7 @@ mod win_entry {
                 )
             });
             rt.logger.info(&format!("placed {added} clean dealership map icons"));
+            sell_only_in_game(ctx, rt, &mut st);
         }
 
         // Flush any deferred pickup car blip placement/removal once on a script-handler tick.
@@ -973,7 +1031,8 @@ mod win_entry {
                         }
                     }
                 } else if st.phone_tab == TAB_CRAFT {
-                    let offers = crate::catalog::BOATS_AND_AIRCRAFT;
+                    let offers = st.craft_offers.clone();
+                    let count = offers.len().max(1);
                     let pressed = |input: &mut InputSnapshot, keys: &[KeyCode]| {
                         keys.iter().any(|&key| input.consume_pressed(ModNamespace::WalkInDealers, key))
                     };
@@ -982,9 +1041,9 @@ mod win_entry {
                         st.opened_from_phone = false;
                         st.arbiter.release_focus(ModNamespace::WalkInDealers);
                     } else if pressed(&mut input, &[KeyCode::Down, KeyCode::PadDown]) {
-                        st.craft_selected = (st.craft_selected + 1) % offers.len();
+                        st.craft_selected = (st.craft_selected + 1) % count;
                     } else if pressed(&mut input, &[KeyCode::Up, KeyCode::PadUp]) {
-                        st.craft_selected = st.craft_selected.checked_sub(1).unwrap_or(offers.len() - 1);
+                        st.craft_selected = st.craft_selected.checked_sub(1).unwrap_or(count - 1);
                     } else if pressed(&mut input, &[KeyCode::Enter, KeyCode::Space, KeyCode::PadConfirmA]) {
                         let dealer = st.mod_state.catalog_open_at.and_then(|id| st.mod_state.catalog.dealer(id).copied());
                         if let Some((dealer, &offer)) = dealer.zip(offers.get(st.craft_selected)) {
@@ -1006,7 +1065,7 @@ mod win_entry {
                         }
                     }
                     if st.mod_state.is_catalog_open() && picker_report.is_none() {
-                        custom_panel = Some(UiState::boats_and_aircraft(offers, st.craft_selected));
+                        custom_panel = Some(UiState::boats_and_aircraft(&offers, st.craft_selected));
                     }
                 } else if st.phone_tab == TAB_GARAGE {
                     // My Garage tab: unlimited saved fleet with free out-of-sight delivery anywhere!
@@ -1037,6 +1096,11 @@ mod win_entry {
                             send_notice(rt, &mut st, "Delivery is not available".into());
                         } else if delivery_busy {
                             send_notice(rt, &mut st, "Your last delivery is still on its way.".into());
+                        } else if let Some(car) = cars
+                            .get(st.fleet_selected.min(cars.len() - 1))
+                            .filter(|car| is_in_game(ctx, rt, car.model_hash) == Some(false))
+                        {
+                            refund(rt, &mut st, save_id, car.id);
                         } else if let Some(car) = cars.get(st.fleet_selected.min(cars.len() - 1)) {
                             let placement = placement_near(ctx, rt, player_coords, player_heading, car.model_hash);
                             if let Ok(placement) = placement {
@@ -1379,6 +1443,7 @@ mod win_entry {
                 opened_from_phone: false,
                 phone_tab: TAB_CARS,
                 craft_selected: 0,
+                craft_offers: crate::catalog::BOATS_AND_AIRCRAFT.to_vec(),
                 fleet_selected: 0,
                 dealer_selected: 0,
                 delivery_choice_offer: None,

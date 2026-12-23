@@ -98,12 +98,21 @@ impl UiState {
             detail: format!("{:?} | ${}", offer.class, offer.price),
             enabled: true,
         };
+        let mut items: Vec<UiItem> = offers.iter().map(row).collect();
+        if items.is_empty() {
+            items.push(UiItem {
+                id: "no_craft".into(),
+                label: "Nothing for sale".into(),
+                detail: "This game version has none of them".into(),
+                enabled: false,
+            });
+        }
         UiPanel {
             owner: ModNamespace::WalkInDealers,
             title: "Boats & Aircraft".into(),
             subtitle: "Delivered in front of you: face water or open ground".into(),
             selected_index: selected_index.min(offers.len().saturating_sub(1)),
-            items: offers.iter().map(row).collect(),
+            items,
             footer_hint: "Space: Buy | Ctrl: Back".into(),
         }
     }

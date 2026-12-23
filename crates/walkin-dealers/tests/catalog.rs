@@ -6,7 +6,7 @@ fn catalog_validates_unique_stands_and_filters_by_brand_and_class() {
     let cat = DealerCatalog::default_leonida();
     cat.validate().expect("default Leonida catalog must validate");
     assert!(cat.dealers().len() >= 6);
-    assert!(VERIFIED_VEHICLES.len() >= 40);
+    assert!(VERIFIED_VEHICLES.len() >= 35);
 
     // Nearby lookup returns closest dealer first (Whisler Motorsport in Port Gellhorn).
     let near = cat.nearby(Point::new(-6405.0, 2613.0, 17.1), 50.0);
