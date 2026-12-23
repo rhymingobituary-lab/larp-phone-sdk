@@ -116,6 +116,8 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times; mail, truck and car delivery, rent and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
+> **Windows and Linux:** these are ordinary Windows x64 DLLs that need nothing installed besides LarpCity. So far they have only been played on Linux, through Proton. They are expected to work on Windows as well, but nobody has confirmed that yet: please open an issue with what you find, and the `.log` files from `%LOCALAPPDATA%\larp\sandbox-logs`.
+
 ### Lüser
 
 A parody gig-work app with two tabs, on the phone's app grid.
