@@ -1,5 +1,5 @@
 use larp_coffee_club::{Action, Club};
-use larp_phone_sdk::{MoneyStatus, INPUT_BACK, INPUT_DOWN, INPUT_SELECT, INPUT_UP};
+use larp_phone_sdk::{MoneyStatus, Unreadable, INPUT_BACK, INPUT_DOWN, INPUT_SELECT, INPUT_UP};
 
 fn coffees(club: &Club) -> String {
     club.rows()[3].badge.clone()
@@ -54,4 +54,13 @@ fn the_buttons_move_through_the_list_and_back_closes() {
     assert_eq!(club.selected(), 3, "goes round");
     assert_eq!(club.press(INPUT_SELECT), None);
     assert_eq!(club.press(INPUT_BACK), Some(Action::Close));
+}
+
+#[test]
+fn a_record_that_cannot_be_read_is_not_written_over() {
+    assert_eq!(Club::from_record(Ok(None)).record(), Some(0u32.to_le_bytes()));
+    assert_eq!(Club::from_record(Ok(Some(7u32.to_le_bytes().to_vec()))).coffees(), 7);
+    for bad in [Err(Unreadable), Ok(Some(b"nonsense".to_vec()))] {
+        assert_eq!(Club::from_record(bad).record(), None);
+    }
 }

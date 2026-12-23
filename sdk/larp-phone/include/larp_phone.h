@@ -18,6 +18,8 @@
  * Call from any thread. Whatever touches the game (drawing, cards, money) is kept by the host and
  * carried out on the game's own thread, a frame or so later. A `1` from a drawing call means the
  * screen was taken, not that it is on the glass yet. Draw only after `set_app_open(handle, 1)`.
+ * While your app is on the phone, other mods do not act on the buttons; while the game is paused or
+ * loading, `poll_input` returns 0. Handles are not a security boundary: a mod is native code.
  */
 
 #ifndef LARP_PHONE_H
@@ -113,7 +115,8 @@ typedef struct LarpPhoneApiV1 {
      *   a crisp circular badge using `accent_top_rgb` / `accent_bottom_rgb`.
      * - `order`: Sort order relative to other third-party apps (lower appears earlier).
      * The name (up to 48 bytes) also names your saved records, so keep it the same between versions.
-     * Returns a non-zero app handle (6..32), or 0 if not ready, full, or the name is already taken.
+     * Returns a non-zero app handle (6..32), or 0 if not ready, full, the name is already taken, or
+     * it has no Latin letter or digit for a card to show.
      */
     uint8_t (*register_app)(
         const char*    name_utf8,

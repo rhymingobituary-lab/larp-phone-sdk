@@ -30,8 +30,46 @@ table!(
     request_charge, request_payment, poll_money, save_record, load_record
 );
 
+/// The screen descriptions apps hand over, field by field.
+macro_rules! screens {
+    ($($type:ident { $($field:ident),+ })+) => {
+        fn host_screens() -> Vec<String> {
+            let mut all = Vec::new();
+            $($(all.push(format!("{}.{} {}", stringify!($type), stringify!($field), offset_of!(native::$type, $field)));)+)+
+            all
+        }
+        fn client_screens() -> Vec<String> {
+            let mut all = Vec::new();
+            $($(all.push(format!("{}.{} {}", stringify!($type), stringify!($field), offset_of!(client::$type, $field)));)+)+
+            all
+        }
+        #[cfg(unix)]
+        fn c_screens() -> String {
+            let mut all = String::new();
+            $($(all.push_str(&format!(
+                "printf(\"{0}.{1} %zu\\n\", offsetof({0}, {1}));\n",
+                stringify!($type),
+                stringify!($field)
+            ));)+)+
+            all
+        }
+    };
+}
+
+screens! {
+    LarpPhoneRowC { title, subtitle, badge, enabled }
+    LarpPhoneListC {
+        title, accent_top_rgb, accent_bottom_rgb, bank_balance, show_bank, tabs, tab_count,
+        active_tab, rows, row_count, selected_index
+    }
+    LarpPhoneSplashC {
+        word_a, word_b, tagline, accent_top_rgb, accent_bottom_rgb, bright_splash
+    }
+}
+
 #[test]
 fn the_rust_client_lays_the_table_out_as_the_host_does() {
+    assert_eq!(client_screens(), host_screens());
     assert_eq!(client_fields(), host_fields());
     assert_eq!(size_of::<client::LarpPhoneApiV1>(), size_of::<host::LarpPhoneApiV1>());
     // Every pointer-sized field is in the list above.
@@ -65,6 +103,12 @@ fn numbers() -> Vec<(&'static str, u64, u64)> {
         ("LARP_PHONE_LOAD_NOT_FOUND", host::LOAD_NOT_FOUND.into(), client::LOAD_NOT_FOUND.into()),
         ("LARP_PHONE_LOAD_TOO_SMALL", host::LOAD_TOO_SMALL.into(), client::LOAD_TOO_SMALL.into()),
         ("LARP_PHONE_MAX_RECORD_BYTES", service::MAX_RECORD_BYTES as u64, client::MAX_RECORD_BYTES as u64),
+        ("LARP_PHONE_INPUT_UP", native::LARP_PHONE_INPUT_UP.into(), client::INPUT_UP.into()),
+        ("LARP_PHONE_INPUT_DOWN", native::LARP_PHONE_INPUT_DOWN.into(), client::INPUT_DOWN.into()),
+        ("LARP_PHONE_INPUT_LEFT", native::LARP_PHONE_INPUT_LEFT.into(), client::INPUT_LEFT.into()),
+        ("LARP_PHONE_INPUT_RIGHT", native::LARP_PHONE_INPUT_RIGHT.into(), client::INPUT_RIGHT.into()),
+        ("LARP_PHONE_INPUT_TAB_PREV", native::LARP_PHONE_INPUT_TAB_PREV.into(), client::INPUT_TAB_PREV.into()),
+        ("LARP_PHONE_INPUT_TAB_NEXT", native::LARP_PHONE_INPUT_TAB_NEXT.into(), client::INPUT_TAB_NEXT.into()),
         ("LARP_PHONE_INPUT_SELECT", native::LARP_PHONE_INPUT_SELECT.into(), client::INPUT_SELECT.into()),
         ("LARP_PHONE_INPUT_BACK", native::LARP_PHONE_INPUT_BACK.into(), client::INPUT_BACK.into()),
     ]
@@ -94,11 +138,12 @@ fn the_c_header_lays_the_table_out_as_the_host_does() {
     let program = format!(
         "#include <stdio.h>\n#include \"larp_phone.h\"\n\
          #define FIELD(type, field) printf(#field \" %zu\\n\", offsetof(type, field))\n\
-         int main(void) {{\n{}{}\
+         int main(void) {{\n{}{}{}\
          printf(\"sizes %zu %zu %zu %zu\\n\", sizeof(LarpPhoneApiV1), sizeof(LarpPhoneListC), \
          sizeof(LarpPhoneRowC), sizeof(LarpPhoneSplashC));\nreturn 0;\n}}\n",
         c_fields(),
-        values
+        values,
+        c_screens()
     );
     let source = dir.join("layout.c");
     let binary = dir.join("layout");
@@ -115,6 +160,7 @@ fn the_c_header_lays_the_table_out_as_the_host_does() {
     let said = String::from_utf8(Command::new(&binary).output().unwrap().stdout).unwrap();
     let mut expected = host_fields();
     expected.extend(numbers().iter().map(|(name, value, _)| format!("{name} {value}")));
+    expected.extend(host_screens());
     expected.push(format!(
         "sizes {} {} {} {}",
         size_of::<host::LarpPhoneApiV1>(),

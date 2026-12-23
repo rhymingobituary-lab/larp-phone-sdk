@@ -231,7 +231,8 @@ phone->load_record(app, "coffees", buffer, sizeof buffer, &length);
 ```
 
 - **Cards** carry your app's name as their title and show about two lines of 25 characters.
-- **Money** is BuckMe Bank only. A charge fails if the balance is too low or cannot be read, and nothing moves during story missions. Every movement posts a card with your app's name and the amount, and is written to `phone_host.log`. One movement per app per second.
+- **Money** is BuckMe Bank only. A charge fails if the balance is too low or cannot be read, and nothing moves during story missions. Every movement posts a card with your app's name (which needs a Latin letter or digit) and the amount, and is written to `phone_host.log`. One movement per app per second.
+- **Buttons** are yours while your app is on the phone: other mods do not act on them. While the game is paused or loading, `poll_input` returns nothing, and money still waiting is not moved afterwards.
 - **Saved records** are per app, up to 32 of 64 KiB, and shared by all story saves. Your app's name picks the folder, so renaming the app loses them.
 
 The new functions are at the end of the table. Check `struct_size` if you support older hosts (`larp_phone_try_load` insists on a host at least as new as your header).

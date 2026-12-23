@@ -46,7 +46,7 @@ fn a_record_is_still_there_after_the_game_is_started_again() {
 fn each_app_has_a_folder_of_its_own_whatever_it_calls_itself() {
     let base = empty_dir("folders");
     let root = base.join("sdk");
-    let names = ["Coffee Club", "coffee club", "coffee-club", "..", "../..", "a/b", "a\\b", "CON", "Lüser"];
+    let names = ["Coffee Club", "coffee club", "coffee-club", "..a", "../../b", "a/b", "a\\b", "CON", "Lüser"];
     let apps = host(&root, &names);
     for (handle, name) in (6..).zip(&names) {
         assert!(apps.save_record(handle, "who", name.as_bytes()), "{name}");

@@ -136,13 +136,14 @@ mod win_host {
 
     use larp_native::bank::LiveBank;
     use larp_native::image::GameImage;
-    use larp_native::input::{sample_live_key_mask, InputTracker, KeyCode};
+    use larp_native::input::{namespace_to_tag, sample_live_key_mask, InputTracker, KeyCode};
     use larp_native::log::ModLogger;
     use larp_native::native::{hashes, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
     use larp_native::native_phone::SharedNativePhone;
     use larp_native::notify::LiveNotifier;
     use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
+    use larp_native::ui::ModNamespace;
 
     use super::service::{Game, Screen};
 
@@ -175,6 +176,11 @@ mod win_host {
         if let Some(rt) = HOST_RT.get() {
             rt.logger.info(line);
         }
+    }
+
+    /// The clock the host's ticks and apps' calls are timed by.
+    pub(super) fn now_ms() -> u64 {
+        HOST_RT.get().map_or(0, |rt| rt.started.elapsed().as_millis() as u64)
     }
 
     /// The game during one script tick.
@@ -216,6 +222,24 @@ mod win_host {
             }
         }
 
+        fn is_phone_open(&self) -> bool {
+            self.rt.phone.is_phone_open()
+        }
+
+        fn hold_buttons(&self, hold: bool) {
+            let Some(hub) = self.ctx.hub() else {
+                return;
+            };
+            // Other mods, older builds too, act on a press only while no one else holds this. Police
+            // response has no controls, so its tag is free to mean "an app has the buttons".
+            let tag = namespace_to_tag(ModNamespace::PoliceResponse);
+            if hold {
+                let _ = hub.acquire_shared_focus(tag);
+            } else {
+                hub.release_shared_focus(tag);
+            }
+        }
+
         fn post_card(&self, title: &str, body: &str) -> bool {
             // SAFETY: only reached from the host's script tick.
             self.rt
@@ -236,9 +260,6 @@ mod win_host {
         }
 
         fn bank_balance(&self) -> Option<u64> {
-            if !self.has_player() {
-                return None;
-            }
             // SAFETY: only reached from the host's script tick.
             self.rt.bank.and_then(|bank| unsafe { bank.read_bank_balance() })
         }
@@ -257,6 +278,11 @@ mod win_host {
         let Some(rt) = HOST_RT.get() else {
             return;
         };
+        // In menus and while loading there is nothing to draw on, and the game is left alone.
+        let game = LiveGame { rt, ctx };
+        if !game.has_player() {
+            return;
+        }
         let (up_held, down_held) = if let Ok(mut tr) = rt.tracker.try_lock() {
             let snap = tr.sample(sample_live_key_mask());
             (
@@ -267,7 +293,7 @@ mod win_host {
             (false, false)
         };
         rt.phone.tick(ctx.tick_number(), up_held, down_held);
-        super::service().tick(&LiveGame { rt, ctx }, rt.started.elapsed().as_millis() as u64);
+        super::service().tick(&game, now_ms());
     }
 
     pub(super) fn start_host(image: GameImage) {
@@ -331,6 +357,10 @@ mod win_host {
     }
 
     pub(super) fn log(_line: &str) {}
+
+    pub(super) fn now_ms() -> u64 {
+        0
+    }
 }
 
 extern "C" fn api_is_ready() -> u8 {
@@ -386,9 +416,13 @@ extern "C" fn api_set_app_open(handle: u8, open: u8) {
 }
 
 extern "C" fn api_poll_input(handle: u8) -> u32 {
-    win_host::active_phone()
-        .map(|p| p.poll_input_handle(handle))
-        .unwrap_or(0)
+    // Read even while the game stands still, so that a key held through it is not taken as new.
+    let pressed = win_host::active_phone().map_or(0, |p| p.poll_input_handle(handle));
+    if SERVICE.game_is_running(win_host::now_ms()) {
+        pressed
+    } else {
+        0
+    }
 }
 
 unsafe extern "C" fn api_upload_screen_rgba(

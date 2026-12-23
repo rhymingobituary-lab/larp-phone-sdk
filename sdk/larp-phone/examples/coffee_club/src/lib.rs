@@ -6,12 +6,12 @@
 //! [`Club`] is what the app does with each button press. [`run`] is the loop that talks to the phone.
 
 use larp_phone_sdk::{
-    MoneyStatus, PhoneClient, PhoneListRow, INPUT_BACK, INPUT_DOWN, INPUT_SELECT, INPUT_UP,
+    MoneyStatus, PhoneClient, PhoneListRow, Unreadable, INPUT_BACK, INPUT_DOWN, INPUT_SELECT,
+    INPUT_UP,
 };
 
 const PRICE: u32 = 5;
 const REFERRAL: u32 = 2;
-const ROWS: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
@@ -21,24 +21,46 @@ pub enum Action {
     Close,
 }
 
+/// The rows of the list. To add one, add it here, to [`MENU`], and to the two matches over it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Order {
-    Coffee,
-    Referral,
+enum Item {
+    Buy,
+    Refer,
+    Remind,
+    Count,
 }
+
+const MENU: [Item; 4] = [Item::Buy, Item::Refer, Item::Remind, Item::Count];
 
 pub struct Club {
     selected: usize,
     coffees: u32,
+    /// Whether the saved number was read, so that writing it loses nothing.
+    keeps: bool,
     /// The order whose money is on its way, and its request number.
-    order: Option<(Order, Option<u32>)>,
+    order: Option<(Item, Option<u32>)>,
     /// What came of the last order.
     note: &'static str,
 }
 
 impl Club {
     pub fn new(coffees: u32) -> Self {
-        Self { selected: 0, coffees, order: None, note: "Paid from BuckMe" }
+        Self { selected: 0, coffees, keeps: true, order: None, note: "Paid from BuckMe" }
+    }
+
+    /// Starts from the saved record. One that is there but cannot be read is not written over.
+    pub fn from_record(record: Result<Option<Vec<u8>>, Unreadable>) -> Self {
+        let saved = match record {
+            Ok(None) => Some(0),
+            Ok(Some(bytes)) => bytes.try_into().ok().map(u32::from_le_bytes),
+            Err(Unreadable) => None,
+        };
+        Self { keeps: saved.is_some(), ..Self::new(saved.unwrap_or(0)) }
+    }
+
+    /// What to save, if anything may be.
+    pub fn record(&self) -> Option<[u8; 4]> {
+        self.keeps.then_some(self.coffees.to_le_bytes())
     }
 
     pub fn coffees(&self) -> u32 {
@@ -59,32 +81,32 @@ impl Club {
             return Some(Action::Close);
         }
         if input & INPUT_DOWN != 0 {
-            self.selected = (self.selected + 1) % ROWS;
+            self.selected = (self.selected + 1) % MENU.len();
         } else if input & INPUT_UP != 0 {
-            self.selected = (self.selected + ROWS - 1) % ROWS;
+            self.selected = (self.selected + MENU.len() - 1) % MENU.len();
         } else if input & INPUT_SELECT != 0 {
-            return match self.selected {
-                0 => self.order(Order::Coffee, Action::Charge(PRICE)),
-                1 => self.order(Order::Referral, Action::Pay(REFERRAL)),
-                2 => Some(Action::Card("Time for a coffee?")),
-                _ => None,
+            return match MENU[self.selected] {
+                Item::Buy => self.order(Item::Buy, Action::Charge(PRICE)),
+                Item::Refer => self.order(Item::Refer, Action::Pay(REFERRAL)),
+                Item::Remind => Some(Action::Card("Time for a coffee?")),
+                Item::Count => None,
             };
         }
         None
     }
 
-    fn order(&mut self, order: Order, action: Action) -> Option<Action> {
+    fn order(&mut self, item: Item, action: Action) -> Option<Action> {
         if self.order.is_some() {
             return None;
         }
-        self.order = Some((order, None));
+        self.order = Some((item, None));
         Some(action)
     }
 
     /// Takes the request number the host gave for the last charge or payment.
     pub fn asked(&mut self, request: Option<u32>) {
         match (self.order, request) {
-            (Some((order, _)), Some(_)) => self.order = Some((order, request)),
+            (Some((item, _)), Some(_)) => self.order = Some((item, request)),
             _ => {
                 self.order = None;
                 self.note = "Try again in a moment";
@@ -97,7 +119,7 @@ impl Club {
         if status == MoneyStatus::Pending {
             return false;
         }
-        let Some((order, _)) = self.order.take() else {
+        let Some((item, _)) = self.order.take() else {
             return false;
         };
         self.note = match status {
@@ -107,7 +129,7 @@ impl Club {
             MoneyStatus::NoBalance => "Bank is not answering",
             _ => "Bank said no",
         };
-        let coffee = order == Order::Coffee && status == MoneyStatus::Done;
+        let coffee = item == Item::Buy && status == MoneyStatus::Done;
         if coffee {
             self.coffees += 1;
         }
@@ -115,18 +137,23 @@ impl Club {
     }
 
     pub fn rows(&self) -> Vec<PhoneListRow> {
-        let row = |title: &str, subtitle: &str, badge: String| PhoneListRow {
+        MENU.iter().map(|&item| self.row(item)).collect()
+    }
+
+    fn row(&self, item: Item) -> PhoneListRow {
+        let kept = if self.keeps { "Kept between games" } else { "Old count unreadable" };
+        let (title, subtitle, badge) = match item {
+            Item::Buy => ("Buy a coffee", self.note, format!("${PRICE}")),
+            Item::Refer => ("Refer a friend", "They send you something", format!("+${REFERRAL}")),
+            Item::Remind => ("Remind me", "Sends a phone card", String::new()),
+            Item::Count => ("Coffees so far", kept, self.coffees.to_string()),
+        };
+        PhoneListRow {
             title: title.to_owned(),
             subtitle: subtitle.to_owned(),
             badge,
             enabled: true,
-        };
-        vec![
-            row("Buy a coffee", self.note, format!("${PRICE}")),
-            row("Refer a friend", "They send you something", format!("+${REFERRAL}")),
-            row("Remind me", "Sends a phone card", String::new()),
-            row("Coffees so far", "Kept between games", self.coffees.to_string()),
-        ]
+        }
     }
 }
 
@@ -159,9 +186,7 @@ pub fn run() {
     let Some((phone, app)) = join() else {
         return;
     };
-    let saved = phone.load_record(app, RECORD).ok().flatten();
-    let saved = saved.and_then(|bytes| bytes.try_into().ok()).map_or(0, u32::from_le_bytes);
-    let mut club = Club::new(saved);
+    let mut club = Club::from_record(phone.load_record(app, RECORD));
     let mut open = false;
     let mut splash_left = 0;
     let mut drawn = None;
@@ -172,7 +197,9 @@ pub fn run() {
         // Money is settled whether or not the app is still open.
         if let Some(request) = club.waiting() {
             if club.settled(phone.money_status(app, request)) {
-                phone.save_record(app, RECORD, &club.coffees().to_le_bytes());
+                if let Some(record) = club.record() {
+                    phone.save_record(app, RECORD, &record);
+                }
                 phone.post_card(app, "Your coffee is on its way");
             }
         }
@@ -213,11 +240,22 @@ pub fn run() {
         }
 
         // Only draw what has changed.
-        let now = (club.selected(), club.coffees(), club.note, phone.bank_balance());
-        if drawn != Some(now)
-            && phone.render_list(app, "Coffee Club", BROWN, DARK_BROWN, now.3, &[], 0, &club.rows(), now.0)
+        let balance = phone.bank_balance();
+        let shown = (club.selected(), club.coffees(), club.note, balance);
+        if drawn != Some(shown)
+            && phone.render_list(
+                app,
+                "Coffee Club",
+                BROWN,
+                DARK_BROWN,
+                balance,
+                &[],
+                0,
+                &club.rows(),
+                club.selected(),
+            )
         {
-            drawn = Some(now);
+            drawn = Some(shown);
         }
     }
 }

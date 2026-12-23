@@ -13,6 +13,11 @@ struct FakeGame {
     bank: Cell<Option<u64>>,
     mission: Cell<bool>,
     bank_refuses: Cell<bool>,
+    phone_away: Cell<bool>,
+    screen_refused: Cell<bool>,
+    cards_refused: Cell<bool>,
+    /// Whether the host holds the buttons, so that no other mod acts on them.
+    focus: Cell<bool>,
 }
 
 impl FakeGame {
@@ -32,13 +37,27 @@ impl Game for FakeGame {
             Screen::Splash(splash) => format!("splash {}", splash.first_word()),
             Screen::Pixels { width, height, .. } => format!("pixels {width}x{height}"),
         };
+        if self.screen_refused.get() {
+            return false;
+        }
         self.did.borrow_mut().push(format!("show {handle} {what}"));
         true
     }
 
     fn post_card(&self, title: &str, body: &str) -> bool {
+        if self.cards_refused.get() {
+            return false;
+        }
         self.did.borrow_mut().push(format!("card {title}: {body}"));
         true
+    }
+
+    fn is_phone_open(&self) -> bool {
+        !self.phone_away.get()
+    }
+
+    fn hold_buttons(&self, hold: bool) {
+        self.focus.set(hold);
     }
 
     fn money_blocked(&self) -> bool {
@@ -167,13 +186,14 @@ fn with_bank(balance: u64) -> FakeGame {
 
 /// Asks, lets the host tick, and says what came of it.
 fn ask(host: &HostService, game: &FakeGame, app: u8, amount: i64, now_ms: u64) -> MoneyStatus {
+    host.tick(game, now_ms);
     let id = if amount < 0 {
         host.request_charge(app, amount.unsigned_abs() as u32, "Coffee")
     } else {
         host.request_payment(app, amount as u32, "Refund")
     };
     assert_ne!(id, 0);
-    host.tick(game, now_ms);
+    host.tick(game, now_ms + 16);
     host.money_status(app, id)
 }
 
@@ -262,4 +282,81 @@ fn an_app_can_read_the_balance_before_it_has_spent_anything() {
     assert_eq!(host.bank_balance(), None);
     host.tick(&game, 0);
     assert_eq!(host.bank_balance(), Some(512));
+}
+
+#[test]
+fn no_other_mod_gets_the_buttons_while_an_app_is_on_the_phone() {
+    let game = FakeGame::default();
+    let (host, app) = host_with_app();
+
+    host.set_app_open(app, true);
+    host.tick(&game, 0);
+    assert!(game.focus.get());
+    host.set_app_open(app, false);
+    host.tick(&game, 16);
+    assert!(!game.focus.get());
+
+    host.set_app_open(app, true);
+    host.tick(&game, 32);
+    game.phone_away.set(true);
+    host.tick(&game, 48);
+    assert!(!game.focus.get(), "the phone was put away without the app saying so");
+}
+
+#[test]
+fn a_game_that_stands_still_takes_no_presses() {
+    let game = FakeGame::default();
+    let (host, _) = host_with_app();
+    assert!(!host.game_is_running(0), "not started");
+    host.tick(&game, 5_000);
+    assert!(host.game_is_running(5_100));
+    assert!(!host.game_is_running(6_000), "paused or loading");
+}
+
+#[test]
+fn money_left_waiting_while_the_game_stood_still_does_not_move() {
+    let game = with_bank(100);
+    let (host, app) = host_with_app();
+    host.tick(&game, 0);
+    let id = host.request_charge(app, 25, "");
+    // Paused, and perhaps another save loaded.
+    host.tick(&game, 60_000);
+    assert_eq!(host.money_status(app, id), MoneyStatus::Blocked);
+    assert_eq!(game.take(), Vec::<String>::new());
+}
+
+#[test]
+fn a_money_card_the_game_would_not_take_is_tried_until_it_is() {
+    let game = with_bank(100);
+    let (host, app) = host_with_app();
+    game.cards_refused.set(true);
+    assert_eq!(ask(&host, &game, app, -25, 0), MoneyStatus::Done);
+    game.cards_refused.set(false);
+    host.tick(&game, 32);
+    host.tick(&game, 48);
+    assert_eq!(game.take(), ["bank -25", "card Coffee Club: Charged $25. Coffee"]);
+}
+
+#[test]
+fn a_screen_the_phone_cannot_take_yet_is_not_given_up() {
+    let game = FakeGame::default();
+    let (host, app) = host_with_app();
+    host.set_app_open(app, true);
+    assert!(host.show(app, pixels()));
+    game.screen_refused.set(true);
+    for n in 0..300 {
+        host.tick(&game, n * 16);
+    }
+    game.screen_refused.set(false);
+    game.take();
+    host.tick(&game, 300 * 16 + 500);
+    assert_eq!(game.take(), ["show 6 pixels 2x2"]);
+}
+
+#[test]
+fn a_name_that_a_card_could_not_show_is_refused() {
+    let host = HostService::new();
+    for name in ["\u{2615}", "- -", "\u{43a}\u{43e}\u{444}\u{435}"] {
+        assert_eq!(host.register(name, || panic!("must not reach the phone")), 0, "{name}");
+    }
 }

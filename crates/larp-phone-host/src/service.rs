@@ -12,8 +12,14 @@ pub use crate::screen::{ListScreen, Screen, SplashScreen};
 
 /// The longest app name accepted, in bytes.
 const MAX_NAME: usize = 48;
-/// How many ticks a screen the phone would not take is tried again.
-const DRAW_TRIES: u8 = 60;
+/// How long to wait before trying a screen the phone would not take.
+const DRAW_AGAIN_MS: u64 = 250;
+/// A game without a tick for this long takes no presses: it is paused or loading.
+const STILL_MS: u64 = 250;
+/// Money asked for before a standstill this long is not moved after it: another save may be loaded.
+const STALLED_MS: u64 = 1_000;
+/// How many money cards the game has not taken are kept to be tried again.
+const MAX_UNSAID: usize = 16;
 /// How many cards one app may have waiting.
 const MAX_WAITING_CARDS: usize = 4;
 /// The least time between two cards from one app.
@@ -55,6 +61,9 @@ pub trait Game {
     fn set_app_open(&self, handle: u8, open: bool);
     /// Draws on the phone; `false` if the phone could not take it yet.
     fn show(&self, handle: u8, screen: &Screen) -> bool;
+    fn is_phone_open(&self) -> bool;
+    /// While `true`, no other mod may act on the keys and pad buttons.
+    fn hold_buttons(&self, hold: bool);
     /// Posts a phone notification card; `false` if the game would not.
     fn post_card(&self, title: &str, body: &str) -> bool;
     /// Whether money must stay where it is: a story mission, or the player is not in control.
@@ -71,8 +80,11 @@ struct App {
     open: bool,
     /// Asked for and not yet done.
     open_change: Option<bool>,
-    /// The newest screen not yet drawn, and how often it may still be tried.
-    screen: Option<(Screen, u8)>,
+    /// The newest screen not yet drawn.
+    screen: Option<Screen>,
+    next_draw_ms: u64,
+    /// Money cards still to be posted.
+    unsaid: VecDeque<String>,
     cards: VecDeque<String>,
     next_card_ms: u64,
     /// The last charge or payment asked for.
@@ -84,6 +96,16 @@ impl App {
     /// Whether the app is open, or will be at the next tick.
     fn wants_open(&self) -> bool {
         self.open_change.unwrap_or(self.open)
+    }
+
+    fn drop_waiting_money(&mut self, game: &impl Game) {
+        if let Some(money) = self.money.as_mut().filter(|m| m.status == MoneyStatus::Pending) {
+            money.status = MoneyStatus::Blocked;
+            game.log(&format!(
+                "money '{}': {:+} ({}) not done: the game stood still",
+                self.name, money.delta, money.reason
+            ));
+        }
     }
 
     /// Carries out the waiting charge or payment, if it is time.
@@ -102,9 +124,12 @@ impl App {
             let amount = money.delta.unsigned_abs();
             let what = if money.delta < 0 { "Charged" } else { "Paid you" };
             let body = format!("{what} ${amount}. {}", money.reason);
-            let posted = game.post_card(&self.name, body.trim_end());
+            if self.unsaid.len() == MAX_UNSAID {
+                self.unsaid.pop_front();
+            }
+            self.unsaid.push_back(body.trim_end().to_owned());
             game.log(&format!(
-                "money '{}': {:+} ({}) done, balance ${after} (card posted={posted})",
+                "money '{}': {:+} ({}) done, balance ${after}",
                 self.name, money.delta, money.reason
             ));
         } else {
@@ -142,6 +167,7 @@ struct State {
     /// As of the last tick.
     balance: Option<u64>,
     last_request: u32,
+    last_tick_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -154,7 +180,12 @@ pub struct HostService {
 impl HostService {
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(State { apps: BTreeMap::new(), balance: None, last_request: 0 }),
+            state: Mutex::new(State {
+                apps: BTreeMap::new(),
+                balance: None,
+                last_request: 0,
+                last_tick_ms: None,
+            }),
             records: Mutex::new(None),
         }
     }
@@ -169,7 +200,9 @@ impl HostService {
     pub fn register(&self, name: &str, add_to_phone: impl FnOnce() -> u8) -> u8 {
         let name = name.trim();
         let mut state = self.state();
-        if name.is_empty() || name.len() > MAX_NAME || state.apps.values().any(|a| a.name == name) {
+        // Cards are titled with the name, and only Latin letters and digits are sure to show.
+        let showable = name.chars().any(|c| c.is_ascii_alphanumeric());
+        if !showable || name.len() > MAX_NAME || state.apps.values().any(|a| a.name == name) {
             return 0;
         }
         let handle = add_to_phone();
@@ -179,6 +212,8 @@ impl HostService {
                 open: false,
                 open_change: None,
                 screen: None,
+                next_draw_ms: 0,
+                unsaid: VecDeque::new(),
                 cards: VecDeque::new(),
                 next_card_ms: 0,
                 money: None,
@@ -202,7 +237,8 @@ impl HostService {
     pub fn show(&self, handle: u8, screen: Screen) -> bool {
         match self.state().apps.get_mut(&handle) {
             Some(app) if app.wants_open() => {
-                app.screen = Some((screen, DRAW_TRIES));
+                app.screen = Some(screen);
+                app.next_draw_ms = 0;
                 true
             }
             _ => false,
@@ -257,6 +293,12 @@ impl HostService {
             .map_or(MoneyStatus::Unknown, |money| money.status)
     }
 
+    /// Whether the game has ticked just now, so that a press is meant for the app and not for a
+    /// pause menu or a loading screen.
+    pub fn game_is_running(&self, now_ms: u64) -> bool {
+        self.state().last_tick_ms.is_some_and(|last| now_ms.saturating_sub(last) < STILL_MS)
+    }
+
     /// The BuckMe balance as of the last tick, if it could be read.
     pub fn bank_balance(&self) -> Option<u64> {
         self.state().balance
@@ -288,18 +330,26 @@ impl HostService {
     /// Carries out what apps have asked for. Call from a validated script tick only.
     pub fn tick(&self, game: &impl Game, now_ms: u64) {
         let mut state = self.state();
-        let State { apps, balance, .. } = &mut *state;
-        if !apps.is_empty() {
-            *balance = game.bank_balance();
+        let State { apps, balance, last_tick_ms, .. } = &mut *state;
+        let stalled = last_tick_ms.replace(now_ms).is_some_and(|last| now_ms.saturating_sub(last) > STALLED_MS);
+        if apps.is_empty() {
+            return;
         }
-        for (&handle, app) in apps {
+        *balance = game.bank_balance();
+        for (&handle, app) in apps.iter_mut() {
+            if stalled {
+                app.drop_waiting_money(game);
+            }
             if let Some(open) = app.open_change.take() {
                 app.open = open;
                 game.set_app_open(handle, open);
             }
-            if let Some((screen, tries)) = app.screen.take() {
-                if !game.show(handle, &screen) && tries > 1 {
-                    app.screen = Some((screen, tries - 1));
+            if now_ms >= app.next_draw_ms {
+                if let Some(screen) = app.screen.take() {
+                    if !game.show(handle, &screen) {
+                        app.screen = Some(screen);
+                        app.next_draw_ms = now_ms + DRAW_AGAIN_MS;
+                    }
                 }
             }
             if now_ms >= app.next_card_ms {
@@ -310,6 +360,10 @@ impl HostService {
                 }
             }
             app.settle_money(game, now_ms, balance);
+            if app.unsaid.front().is_some_and(|body| game.post_card(&app.name, body)) {
+                app.unsaid.pop_front();
+            }
         }
+        game.hold_buttons(game.is_phone_open() && apps.values().any(|app| app.open));
     }
 }

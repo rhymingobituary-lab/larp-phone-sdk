@@ -31,6 +31,10 @@ impl Game for Cards {
         self.balance.set(self.balance.get().checked_add_signed(delta)?);
         Some(self.balance.get())
     }
+    fn is_phone_open(&self) -> bool {
+        true
+    }
+    fn hold_buttons(&self, _: bool) {}
     fn log(&self, _: &str) {}
 }
 
@@ -53,8 +57,9 @@ fn an_app_can_post_a_card_move_money_and_keep_a_record() {
     let charge = unsafe { (api.request_charge)(6, 5, c"Coffee".as_ptr()) };
     service().tick(&game, 10_000);
     assert_eq!((api.poll_money)(6, charge), 2);
+    service().tick(&game, 10_900);
     let tip = unsafe { (api.request_payment)(6, 2, ptr::null()) };
-    service().tick(&game, 20_000);
+    service().tick(&game, 11_000);
     assert_eq!((api.poll_money)(6, tip), 2);
     assert_eq!(unsafe { (api.read_bank_balance)(&mut balance) }, 1);
     assert_eq!(balance, 97);
