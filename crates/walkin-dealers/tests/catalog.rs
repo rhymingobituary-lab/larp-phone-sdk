@@ -34,8 +34,10 @@ fn cars_this_game_version_does_not_contain_are_not_for_sale() {
     for hash in missing {
         assert!(VERIFIED_VEHICLES.iter().all(|v| v.model_hash != hash), "{hash:#x} is for sale");
     }
-    // The game itself said it has no Jetmax.
-    assert!(BOATS_AND_AIRCRAFT.iter().all(|v| v.model_hash != 0x71C4_65A1_4056_5342));
+    // The game itself said it has no Jetmax and no Annihilator.
+    for hash in [0x71C4_65A1_4056_5342, 0x1D27_91CE_E56C_976B] {
+        assert!(BOATS_AND_AIRCRAFT.iter().all(|v| v.model_hash != hash), "{hash:#x} is for sale");
+    }
 }
 
 #[test]

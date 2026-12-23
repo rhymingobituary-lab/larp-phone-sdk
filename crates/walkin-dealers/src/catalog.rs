@@ -167,7 +167,6 @@ pub const BOATS_AND_AIRCRAFT: &[ModelOffer] = &[
     ModelOffer { model_name: "swift", model_hash: 0x82DB_2B6C_2C21_A79A, display_name: "Buckingham Swift", brand: "Buckingham", class: VehicleClass::Helicopter, price: 1_400_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "supervolito", model_hash: 0x1B71_D290_1009_EB57, display_name: "Buckingham SuperVolito", brand: "Buckingham", class: VehicleClass::Helicopter, price: 1_550_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "volatus", model_hash: 0xD1AC_77F0_E14D_BC67, display_name: "Buckingham Volatus", brand: "Buckingham", class: VehicleClass::Helicopter, price: 1_750_000, seats: 0, top_speed_mph: 0 },
-    ModelOffer { model_name: "annihilator", model_hash: 0x1D27_91CE_E56C_976B, display_name: "Annihilator", brand: "Annihilator", class: VehicleClass::Helicopter, price: 1_900_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "cargobob", model_hash: 0x2716_9B29_EB40_B641, display_name: "Hauners Cargobob", brand: "Hauners", class: VehicleClass::Helicopter, price: 2_100_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "dodo", model_hash: 0xAFBE_2516_20DA_F34D, display_name: "Mammoth Dodo", brand: "Mammoth", class: VehicleClass::Plane, price: 460_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "mammatus", model_hash: 0x67A1_CBFE_0ADD_FD54, display_name: "Lapwing Mammatus", brand: "Lapwing", class: VehicleClass::Plane, price: 310_000, seats: 0, top_speed_mph: 0 },

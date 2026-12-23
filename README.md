@@ -52,7 +52,13 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
   <tr>
     <td align="center"><a href="docs/images/wageslave-jobs.jpg"><img src="docs/images/wageslave-jobs.jpg" alt="WageSlave listing mail, truck and car delivery jobs" width="280" /></a><br>WageSlave · Jobs</td>
     <td align="center"><a href="docs/images/leonida-super-autos-catalog.jpg"><img src="docs/images/leonida-super-autos-catalog.jpg" alt="Leonida Super Autos listing cars with price, top speed and seats" width="280" /></a><br>Leonida Super Autos · Cars</td>
-    <td align="center"><a href="docs/images/leonida-air-sea.jpg"><img src="docs/images/leonida-air-sea.jpg" alt="Leonida Super Autos listing boats and a helicopter" width="280" /></a><br>Leonida Super Autos · Air/Sea</td>
+    <td align="center"><a href="docs/images/leonida-air-sea.jpg"><img src="docs/images/leonida-air-sea.jpg" alt="Leonida Super Autos listing boats with their prices" width="280" /></a><br>Leonida Super Autos · Air/Sea</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/leonida-speedboat.jpg"><img src="docs/images/leonida-speedboat.jpg" alt="Driving a Speeder 700 GT speedboat across a bay" width="560" /></a><br>A Speeder 700 GT, bought by phone and delivered to the water</td>
   </tr>
 </table>
 
