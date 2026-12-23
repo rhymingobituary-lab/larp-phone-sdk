@@ -175,13 +175,33 @@ pub const BOATS_AND_AIRCRAFT: &[ModelOffer] = &[
     ModelOffer { model_name: "duster", model_hash: 0xA445_99A2_25B9_44EE, display_name: "Bottcher Duster", brand: "Bottcher", class: VehicleClass::Plane, price: 240_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "duster2", model_hash: 0x0170_7A89_3E97_0344, display_name: "Lapwing 300-H", brand: "Lapwing", class: VehicleClass::Plane, price: 275_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "mallard", model_hash: 0xF9C6_1F0E_9075_2BED, display_name: "Lapwing Mallard", brand: "Lapwing", class: VehicleClass::Plane, price: 540_000, seats: 0, top_speed_mph: 0 },
-    ModelOffer { model_name: "airmule", model_hash: 0x36D5_B35F_2DB4_DECF, display_name: "Airmule", brand: "Airmule", class: VehicleClass::Plane, price: 690_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "216cstreamer", model_hash: 0xA10B_B1F7_EDA7_D841, display_name: "Streamer 216-C", brand: "Streamer", class: VehicleClass::Plane, price: 880_000, seats: 0, top_speed_mph: 0 },
 ];
 
-/// The offers the game has a model for. A name in its code is no proof of one: the Jetmax has none.
-pub fn only_in_game(offers: &[ModelOffer], is_in_game: impl Fn(u64) -> bool) -> Vec<ModelOffer> {
-    offers.iter().copied().filter(|offer| is_in_game(offer.model_hash)).collect()
+/// What the game says a vehicle is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Road,
+    Craft(Craft),
+    Train,
+}
+
+impl ModelOffer {
+    /// Whether it is sold as what the game says it is, `None` being that the game has none. A name in
+    /// its code is no proof of either: the Jetmax has no model, and the "Airmule" is a train.
+    pub fn is_as_sold(&self, kind: Option<Kind>) -> bool {
+        kind == Some(self.class.craft().map_or(Kind::Road, Kind::Craft))
+    }
+}
+
+/// The offer of this model, if it is sold at all.
+pub fn offer_of(model_hash: u64) -> Option<&'static ModelOffer> {
+    VERIFIED_VEHICLES.iter().chain(BOATS_AND_AIRCRAFT).find(|offer| offer.model_hash == model_hash)
+}
+
+/// The offers that are as sold.
+pub fn only_in_game(offers: &[ModelOffer], is_as_sold: impl Fn(&ModelOffer) -> bool) -> Vec<ModelOffer> {
+    offers.iter().copied().filter(|offer| is_as_sold(offer)).collect()
 }
 
 /// What the vehicle of this model needs around it, if it is a boat or an aircraft.
@@ -313,10 +333,10 @@ impl DealerCatalog {
         Ok(())
     }
 
-    /// Takes what the game has no model for off sale. If that is everything, the answer is not
-    /// believed and all stays: false is returned.
-    pub fn keep_only_in_game(&mut self, is_in_game: impl Fn(u64) -> bool) -> bool {
-        let kept = only_in_game(&self.offers, is_in_game);
+    /// Takes what is not as sold off sale. If that is everything, the answer is not believed and all
+    /// stays: false is returned.
+    pub fn keep_only_in_game(&mut self, is_as_sold: impl Fn(&ModelOffer) -> bool) -> bool {
+        let kept = only_in_game(&self.offers, is_as_sold);
         if kept.is_empty() {
             return false;
         }
@@ -382,7 +402,7 @@ mod tests {
     fn only_what_the_game_has_is_for_sale() {
         let mut catalog = DealerCatalog::default_leonida();
         let (gone, stays) = (VERIFIED_VEHICLES[0], VERIFIED_VEHICLES[1]);
-        assert!(catalog.keep_only_in_game(|hash| hash != gone.model_hash));
+        assert!(catalog.keep_only_in_game(|offer| *offer != gone));
         assert_eq!(catalog.offer_by_hash(gone.model_hash), None);
         assert_eq!(catalog.offer_by_hash(stays.model_hash), Some(stays));
     }
@@ -392,6 +412,16 @@ mod tests {
         let mut catalog = DealerCatalog::default_leonida();
         assert!(!catalog.keep_only_in_game(|_| false));
         assert_eq!(catalog.filter(None, None).len(), VERIFIED_VEHICLES.len());
+    }
+
+    #[test]
+    fn a_vehicle_is_sold_only_as_what_the_game_says_it_is() {
+        let plane = BOATS_AND_AIRCRAFT.iter().find(|offer| offer.class == VehicleClass::Plane).unwrap();
+        assert!(plane.is_as_sold(Some(Kind::Craft(Craft::Plane))));
+        for other in [None, Some(Kind::Train), Some(Kind::Road), Some(Kind::Craft(Craft::Boat))] {
+            assert!(!plane.is_as_sold(other), "{other:?}");
+        }
+        assert!(VERIFIED_VEHICLES[0].is_as_sold(Some(Kind::Road)) && !VERIFIED_VEHICLES[0].is_as_sold(Some(Kind::Train)));
     }
 
     #[test]

@@ -86,6 +86,9 @@ pub mod hashes {
     pub const GET_EVASION_STATE_FOR_PED: u64 = 0x336F_F3B1_61B9_577A;
     pub const GET_WANTED_INCIDENT_FOR_PED: u64 = 0xC608_3B9E_AAA4_6238;
     pub const GET_WANTED_SCORE: u64 = 0xB7E0_9B74_22A0_29FE;
+    pub const IS_THIS_MODEL_A_HELI: u64 = 0x6241_EB3F_464A_92E9;
+    pub const IS_THIS_MODEL_A_PLANE: u64 = 0x5350_7852_9427_C5E3;
+    pub const IS_THIS_MODEL_A_TRAIN: u64 = 0x3E12_0E8B_03F7_3707;
     pub const IS_THIS_MODEL_A_BOAT: u64 = 0xA48B_C4EA_8663_0383;
     pub const GET_WATER_HEIGHT_NO_WAVES: u64 = 0x5D9D_3FC0_230C_96F5;
     pub const GET_PED_NEARBY_VEHICLES: u64 = 0x05DE_F27D_3007_9634;
@@ -787,6 +790,30 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x55, 0x48, 0x8D],
         arg_slots: 2, // ped
         return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::IS_THIS_MODEL_A_HELI,
+        name: "VEHICLE::IS_THIS_MODEL_A_HELI",
+        rva: 0x04A8_98A0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x32, 0x48],
+        arg_slots: 1, // u64 model hash
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::IS_THIS_MODEL_A_PLANE,
+        name: "VEHICLE::IS_THIS_MODEL_A_PLANE",
+        rva: 0x04A8_9960,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x32, 0x48],
+        arg_slots: 1, // u64 model hash
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::IS_THIS_MODEL_A_TRAIN,
+        name: "VEHICLE::IS_THIS_MODEL_A_TRAIN",
+        rva: 0x04A8_9A20,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x32, 0x48],
+        arg_slots: 1, // u64 model hash
+        return_kind: ReturnKind::Bool,
     },
     NativeSpec {
         hash: hashes::IS_THIS_MODEL_A_BOAT,

@@ -435,56 +435,73 @@ mod win_entry {
     const TAB_DEALERS: usize = 3;
     const TABS: [&str; 4] = ["Cars", "Air/Sea", "My Garage", "Dealers"];
 
-    /// Whether the game has this vehicle, or None if it could not be asked.
-    fn is_in_game(ctx: GameContext, rt: &LiveRuntime, model_hash: u64) -> Option<bool> {
-        let ask = |native| match ctx.call(&rt.registry, native, &[NativeValue::U64(model_hash)]) {
+    /// Whether the game has this vehicle and it is what it is sold as, or None if it could not be asked.
+    fn is_as_sold(ctx: GameContext, rt: &LiveRuntime, offer: &crate::catalog::ModelOffer) -> Option<bool> {
+        use crate::catalog::Kind;
+        let ask = |native| match ctx.call(&rt.registry, native, &[NativeValue::U64(offer.model_hash)]) {
             Ok(NativeValue::Bool(answer)) => Some(answer),
             _ => None,
         };
-        Some(ask(hashes::IS_MODEL_VALID)? && ask(hashes::IS_MODEL_A_VEHICLE)?)
+        if !(ask(hashes::IS_MODEL_VALID)? && ask(hashes::IS_MODEL_A_VEHICLE)?) {
+            return Some(offer.is_as_sold(None));
+        }
+        let mut kind = Kind::Road;
+        for (native, is) in [
+            (hashes::IS_THIS_MODEL_A_BOAT, Kind::Craft(parking::Craft::Boat)),
+            (hashes::IS_THIS_MODEL_A_HELI, Kind::Craft(parking::Craft::Helicopter)),
+            (hashes::IS_THIS_MODEL_A_PLANE, Kind::Craft(parking::Craft::Plane)),
+            (hashes::IS_THIS_MODEL_A_TRAIN, Kind::Train),
+        ] {
+            if ask(native)? {
+                kind = is;
+            }
+        }
+        Some(offer.is_as_sold(Some(kind)))
     }
 
-    /// Takes what the game does not have off sale, and logs what that is.
+    /// Takes what the game does not have, or has as something else, off sale and logs what that is.
     fn sell_only_in_game(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState) {
-        use crate::catalog::{only_in_game, ModelOffer, BOATS_AND_AIRCRAFT, VERIFIED_VEHICLES};
-        let has = |hash| is_in_game(ctx, rt, hash).unwrap_or(true);
-        if !st.mod_state.catalog.keep_only_in_game(has) {
+        use crate::catalog::{only_in_game, BOATS_AND_AIRCRAFT, VERIFIED_VEHICLES};
+        let fits = |offer: &crate::catalog::ModelOffer| is_as_sold(ctx, rt, offer).unwrap_or(true);
+        if !st.mod_state.catalog.keep_only_in_game(fits) {
             rt.logger.warn("the game says it has none of our cars: not believed, all stay for sale");
             return;
         }
-        st.craft_offers = only_in_game(BOATS_AND_AIRCRAFT, has);
+        st.craft_offers = only_in_game(BOATS_AND_AIRCRAFT, fits);
         st.craft_selected = 0;
         st.mod_state.selected_index = 0;
-        let all = || VERIFIED_VEHICLES.iter().chain(BOATS_AND_AIRCRAFT);
-        let names = |pick: &dyn Fn(&ModelOffer) -> bool| {
-            all().filter(|&offer| pick(offer)).map(|offer| offer.model_name).collect::<Vec<_>>().join(", ")
-        };
-        let is_boat = |hash| {
-            ctx.call(&rt.registry, hashes::IS_THIS_MODEL_A_BOAT, &[NativeValue::U64(hash)]) == Ok(NativeValue::Bool(true))
-        };
-        let is_listed_wrong = |offer: &ModelOffer| {
-            has(offer.model_hash) && is_boat(offer.model_hash) != (offer.class == crate::catalog::VehicleClass::Boat)
-        };
-        rt.logger.info(&format!("boats and aircraft in the game: {}", names(&|o| o.class.craft().is_some() && has(o.model_hash))));
-        rt.logger.info(&format!("not in the game, so not for sale: {}", names(&|o| !has(o.model_hash))));
-        rt.logger.info(&format!("boats listed as something else, or the other way round: {}", names(&is_listed_wrong)));
+        let off_sale: Vec<_> = VERIFIED_VEHICLES
+            .iter()
+            .chain(BOATS_AND_AIRCRAFT)
+            .filter(|offer| !fits(offer))
+            .map(|offer| offer.model_name)
+            .collect();
+        rt.logger.info(&format!(
+            "for sale: {} cars, {} boats and aircraft; not in the game or something else, so not for sale: {off_sale:?}",
+            st.mod_state.catalog.filter(None, None).len(), st.craft_offers.len()
+        ));
     }
 
-    /// Takes back a vehicle the game does not have, for what was paid. Off the list first, so that it
+    /// Whether an owned vehicle should never have been sold.
+    fn was_sold_by_mistake(ctx: GameContext, rt: &LiveRuntime, model_hash: u64) -> bool {
+        crate::catalog::offer_of(model_hash).is_none_or(|offer| is_as_sold(ctx, rt, offer) == Some(false))
+    }
+
+    /// Takes back a vehicle that was sold by mistake, for what was paid. Off the list first, so that it
     /// can never be paid back twice.
     fn refund(rt: &LiveRuntime, st: &mut LiveState, save_id: SaveIdentity, car_id: u64) {
         let Some((rest, car)) = st.mod_state.fleet.without(car_id) else {
             return;
         };
         let msg = if rest.save(&st.store, save_id, save_id).is_err() {
-            "Not in this game version. Refund failed".to_string()
+            "Sold by mistake. Refund failed".to_string()
         } else if rt.bank.and_then(|bank| unsafe { bank.apply_bank_delta(car.paid_price as i64) }).is_some() {
             st.mod_state.fleet = rest;
             st.fleet_selected = 0;
-            format!("Not in this game version. ${} refunded", car.paid_price)
+            format!("Sold by mistake. ${} refunded", car.paid_price)
         } else {
             let _ = st.mod_state.fleet.save(&st.store, save_id, save_id);
-            "Not in this game version. Refund failed".to_string()
+            "Sold by mistake. Refund failed".to_string()
         };
         rt.logger.info(&format!("handing back {} (${}): {msg}", car.display_name, car.paid_price));
         send_notice(rt, st, msg);
@@ -1116,7 +1133,7 @@ mod win_entry {
                             send_notice(rt, &mut st, "Your last delivery is still on its way.".into());
                         } else if let Some(car) = cars
                             .get(st.fleet_selected.min(cars.len() - 1))
-                            .filter(|car| is_in_game(ctx, rt, car.model_hash) == Some(false))
+                            .filter(|car| was_sold_by_mistake(ctx, rt, car.model_hash))
                         {
                             refund(rt, &mut st, save_id, car.id);
                         } else if let Some(car) = cars.get(st.fleet_selected.min(cars.len() - 1)) {

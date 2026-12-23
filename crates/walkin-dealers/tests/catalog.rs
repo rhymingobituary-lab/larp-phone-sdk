@@ -34,8 +34,8 @@ fn cars_this_game_version_does_not_contain_are_not_for_sale() {
     for hash in missing {
         assert!(VERIFIED_VEHICLES.iter().all(|v| v.model_hash != hash), "{hash:#x} is for sale");
     }
-    // The game itself said it has no Jetmax and no Annihilator.
-    for hash in [0x71C4_65A1_4056_5342, 0x1D27_91CE_E56C_976B] {
+    // The game itself said it has no Jetmax and no Annihilator, and the Airmule is a train.
+    for hash in [0x71C4_65A1_4056_5342, 0x1D27_91CE_E56C_976B, 0x36D5_B35F_2DB4_DECF] {
         assert!(BOATS_AND_AIRCRAFT.iter().all(|v| v.model_hash != hash), "{hash:#x} is for sale");
     }
 }
