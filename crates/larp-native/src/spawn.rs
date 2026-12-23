@@ -360,9 +360,10 @@ pub fn set_theirs_to_use(ctx: GameContext, registry: &NativeRegistry, vehicle: E
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoliceFile {
     pub score: Option<i32>,
-    /// The case they are on, and one that has ended but is still kept.
-    pub incident: Option<i32>,
-    pub ended_incident: Option<i32>,
+    /// The cases they are on, one for each kind of police, and those kept though they have ended.
+    pub incidents: [Option<i32>; 3],
+    pub ended_incidents: [Option<i32>; 3],
+    pub pursuers: Option<i32>,
     pub evasion: Option<i32>,
     /// Whether they would know the player by their looks or their face: the red stars.
     pub looks: Option<i32>,
@@ -383,8 +384,10 @@ impl PoliceFile {
         let area_here = [ped, zero, no, zero, no, no];
         Self {
             score: ask(hashes::GET_WANTED_SCORE, &[ped]),
-            incident: ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, zero, no]),
-            ended_incident: ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, zero, yes]),
+            incidents: [0, 1, 2].map(|kind| ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, NativeValue::Int(kind), no])),
+            ended_incidents: [0, 1, 2]
+                .map(|kind| ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, NativeValue::Int(kind), yes])),
+            pursuers: ask(hashes::GET_NUM_LAW_PURSUERS, &[ped]),
             evasion: ask(hashes::GET_EVASION_STATE_FOR_PED, &[ped, zero, yes]),
             looks: ask(hashes::GET_RECOGNITION_STATE_FOR_PED_APPEARANCE, &area_here),
             face: ask(hashes::GET_RECOGNITION_STATE_FOR_PED_IDENTITY, &area_here),
@@ -393,13 +396,19 @@ impl PoliceFile {
 
     /// Whether they still look for the player, or would know them on sight.
     pub fn is_open(self) -> bool {
-        self.incident.is_some_and(|id| id != -1) || [self.looks, self.face].contains(&Some(Self::KNOWN))
+        self.incidents.into_iter().flatten().any(|id| id != -1)
+            || self.pursuers.is_some_and(|count| count > 0)
+            || [self.looks, self.face].contains(&Some(Self::KNOWN))
     }
 }
 
 /// Makes the police forget the player's crimes and the vehicle they are in, or were last.
 pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
     let ped = NativeValue::Handle(player);
+    // The game's own way back to no stars comes first, while all it goes by is still there. Beside the
+    // player it stops the officers around, their vehicles and whoever is with the player. Clearing
+    // the level alone leaves out any case that has someone else down as the suspect.
+    let _ = ctx.call(registry, hashes::SET_PLAYER_WANTED_LEVEL, &[ped, NativeValue::Int(0)]);
     // Stars that have turned red are not in the wanted level: the police know what the player looks
     // like. That goes first, while the case it belongs to is still open, or it would outlive it.
     let here = NativeValue::Int(0);
@@ -463,10 +472,17 @@ mod tests {
     #[test]
     fn the_police_file_is_open_while_they_search_or_would_know_the_player() {
         let clean = PoliceFile {
-            score: Some(0), incident: Some(-1), ended_incident: Some(7), evasion: Some(0), looks: Some(1), face: Some(1),
+            score: Some(0),
+            incidents: [Some(-1); 3],
+            ended_incidents: [Some(7), Some(-1), Some(-1)],
+            pursuers: Some(0),
+            evasion: Some(0),
+            looks: Some(1),
+            face: Some(1),
         };
         assert!(!clean.is_open(), "an ended case is no search");
-        assert!(PoliceFile { incident: Some(7), ..clean }.is_open());
+        assert!(PoliceFile { incidents: [Some(-1), Some(-1), Some(7)], ..clean }.is_open(), "any kind of police");
+        assert!(PoliceFile { pursuers: Some(2), ..clean }.is_open(), "still being chased");
         assert!(PoliceFile { looks: Some(3), ..clean }.is_open(), "red stars");
         assert!(PoliceFile { face: Some(3), ..clean }.is_open(), "red stars");
     }

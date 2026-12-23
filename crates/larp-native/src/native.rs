@@ -85,6 +85,8 @@ pub mod hashes {
     pub const GET_RECOGNITION_STATE_FOR_PED_IDENTITY: u64 = 0xB436_A07F_7A99_227E;
     pub const GET_EVASION_STATE_FOR_PED: u64 = 0x336F_F3B1_61B9_577A;
     pub const GET_WANTED_INCIDENT_FOR_PED: u64 = 0xC608_3B9E_AAA4_6238;
+    pub const SET_PLAYER_WANTED_LEVEL: u64 = 0x88C9_7E5E_37D8_2C5F;
+    pub const GET_NUM_LAW_PURSUERS: u64 = 0x6CD3_654A_4EA3_2D06;
     pub const GET_WANTED_SCORE: u64 = 0xB7E0_9B74_22A0_29FE;
     pub const GET_MODEL_DIMENSIONS: u64 = 0x2FAB_5818_2347_222A;
     pub const IS_THIS_MODEL_A_HELI: u64 = 0x6241_EB3F_464A_92E9;
@@ -782,6 +784,22 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         rva: 0x03E8_8160,
         expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x65],
         arg_slots: 4, // ped (2) + slot + also ended ones
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::SET_PLAYER_WANTED_LEVEL,
+        name: "PLAYER::SET_PLAYER_WANTED_LEVEL",
+        rva: 0x03E9_1DB0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x51, 0x48, 0x8D],
+        arg_slots: 3, // ped (2) + level
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_NUM_LAW_PURSUERS,
+        name: "LAW::_GET_NUM_LAW_PURSUERS",
+        rva: 0x03E8_68C0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x55, 0x48, 0x8D],
+        arg_slots: 2, // ped
         return_kind: ReturnKind::Int,
     },
     NativeSpec {
