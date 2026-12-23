@@ -198,39 +198,110 @@ fn all_over(centre: [f32; 3], heading_rad: f32, (half_length, half_width): (f32,
         .collect()
 }
 
-/// In front of the player, clear of them: open water for a boat, and for an aircraft level ground
-/// with nothing on or over it. `None` if it is not there.
+/// Half the length and half the width of a craft with corners at `min` and `max` around its middle, if
+/// that can be true of one no bigger than `largest`.
+fn half_size_of(min: [f32; 3], max: [f32; 3], largest: (f32, f32)) -> Option<(f32, f32)> {
+    let half = |axis: usize| max[axis].max(-min[axis]);
+    let (half_length, half_width) = (half(1), half(0));
+    let is_likely = |half: f32, most: f32| (0.5..=most * 1.5).contains(&half);
+    (is_likely(half_length, largest.0) && is_likely(half_width, largest.1)).then_some((half_length, half_width))
+}
+
+/// How big this model is, or how big the largest of its kind is if the game does not know yet.
+fn half_size(ctx: GameContext, registry: &NativeRegistry, model_hash: u64, craft: Craft) -> (f32, f32) {
+    #[repr(C, align(16))]
+    struct Corner([f32; 4]);
+    let (mut min, mut max) = (Corner([0.0; 4]), Corner([0.0; 4]));
+    let args = [NativeValue::U64(model_hash), NativeValue::U64(&raw mut min as u64), NativeValue::U64(&raw mut max as u64)];
+    let asked = ctx.call(registry, hashes::GET_MODEL_DIMENSIONS, &args);
+    // SAFETY: the native wrote both corners through the pointers above, if it knows the model.
+    let ([x0, y0, z0, _], [x1, y1, z1, _]) =
+        unsafe { (std::ptr::read_volatile(&raw const min).0, std::ptr::read_volatile(&raw const max).0) };
+    let largest = craft.half_size();
+    asked.ok().and_then(|_| half_size_of([x0, y0, z0], [x1, y1, z1], largest)).unwrap_or(largest)
+}
+
+/// Whether an aircraft can stand with its middle over ground at `middle`, for ground at `z` a point
+/// `along` and `aside` of that. Its wheels need it fairly level; wings and tail only pass over it.
+fn can_stand(middle: f32, (along, aside): (f32, f32), z: Option<f32>) -> bool {
+    const WHEELS_WITHIN_M: f32 = 3.0;
+    const UNDER_WINGS_M: f32 = 1.0;
+    let Some(rise) = z.map(|z| z - middle) else {
+        return false;
+    };
+    let from_middle = along.hypot(aside);
+    if from_middle <= WHEELS_WITHIN_M {
+        return rise.abs() <= 0.3 + 0.12 * from_middle;
+    }
+    (-4.0..=UNDER_WINGS_M).contains(&rise)
+}
+
+/// Where to try for a craft around the player: which way, and how much further off than it has to be.
+/// In front of them first, and near by.
+fn ways_to_look() -> impl Iterator<Item = (f32, f32)> {
+    let sides = [0.0_f32, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 135.0, -135.0, 180.0];
+    [0.0, 8.0, 18.0, 30.0].into_iter().flat_map(move |further| sides.map(|side| (side.to_radians(), further)))
+}
+
+/// Near the player and clear of them: open water for a boat, and for an aircraft ground to stand on
+/// with nothing over it, off the road if there is any. Else why not, for the log.
 pub fn for_craft(
     ctx: GameContext,
     registry: &NativeRegistry,
     parking: Option<&Parking>,
     player: [f32; 3],
     heading_rad: f32,
-    craft: Craft,
-) -> Option<VehiclePlacement> {
+    (model_hash, craft): (u64, Craft),
+) -> Result<VehiclePlacement, String> {
     const CLEAR_OF_PLAYER_M: f32 = 5.0;
-    let all = parking?;
-    let size = craft.half_size();
-    let spot = ahead_of(player, heading_rad, size.0 + CLEAR_OF_PLAYER_M);
+    /// How far up or down from the player an aircraft may be.
+    const LEVEL_M: f32 = 4.0;
+    let all = parking.ok_or("the ground cannot be looked at")?;
+    let size = half_size(ctx, registry, model_hash, craft);
     let (vehicles, _) = all_vehicles(ctx, registry, parking);
-    if vehicles.is_near(spot.pos, size.0.max(size.1)) == Some(true) {
-        return None;
-    }
     let ground = |at: [f32; 3], from_above: f32| {
         ground_below(ctx, &all.natives, [at[0], at[1], player[2] + from_above]).map(|(z, _)| z)
     };
-    let points = all_over(spot.pos, heading_rad, size);
-    if craft == Craft::Boat {
-        // Looked for from above, as water is found below where it is asked for.
-        let above = player[2] + 2.0;
-        let water = water_at(ctx, registry, [spot.pos[0], spot.pos[1], above])?;
-        let floats = points.into_iter().all(|at| {
-            water_at(ctx, registry, [at[0], at[1], above]).is_some_and(|z| can_float(player[2], z, ground(at, 1.0)))
-        });
-        return floats.then(|| VehiclePlacement::fixed([spot.pos[0], spot.pos[1], water + 0.5], spot.heading_deg));
+    let (mut taken, mut unfit, mut on_road) = (0, 0, None);
+    for (side, further) in ways_to_look() {
+        let heading = heading_rad + side;
+        let spot = ahead_of(player, heading, size.0 + CLEAR_OF_PLAYER_M + further);
+        if vehicles.is_near(spot.pos, size.0.max(size.1)) == Some(true) {
+            taken += 1;
+            continue;
+        }
+        let mut points = all_over(spot.pos, heading, size).into_iter();
+        if craft == Craft::Boat {
+            // Looked for from above, as water is found below where it is asked for.
+            let above = player[2] + 2.0;
+            let floats = |at: [f32; 3]| {
+                water_at(ctx, registry, [at[0], at[1], above]).is_some_and(|z| can_float(player[2], z, ground(at, 1.0)))
+            };
+            match water_at(ctx, registry, [spot.pos[0], spot.pos[1], above]) {
+                Some(water) if points.all(floats) => {
+                    return Ok(VehiclePlacement::fixed([spot.pos[0], spot.pos[1], water + 0.5], spot.heading_deg));
+                }
+                _ => unfit += 1,
+            }
+            continue;
+        }
+        let middle = ground(spot.pos, SKY_M).filter(|z| (z - (player[2] - FEET_M)).abs() <= LEVEL_M);
+        let (sin, cos) = heading.sin_cos();
+        let stands = |middle: f32, at: [f32; 3]| {
+            let (dx, dy) = (at[0] - spot.pos[0], at[1] - spot.pos[1]);
+            can_stand(middle, (dy * cos - dx * sin, dx * cos + dy * sin), ground(at, SKY_M))
+        };
+        let Some(middle) = middle.filter(|&middle| points.all(|at| stands(middle, at))) else {
+            unfit += 1;
+            continue;
+        };
+        let place = VehiclePlacement::fixed([spot.pos[0], spot.pos[1], middle + FEET_M + 0.5], spot.heading_deg);
+        if ctx.call(registry, hashes::IS_POINT_ON_ROAD, &[NativeValue::Vec3(spot.pos)]) != Ok(NativeValue::Bool(true)) {
+            return Ok(place);
+        }
+        on_road.get_or_insert(place);
     }
-    let is_level = |at: [f32; 3]| ground(at, SKY_M).is_some_and(|z| (z - (player[2] - FEET_M)).abs() <= 0.8);
-    points.into_iter().all(is_level).then_some(spot)
+    on_road.ok_or_else(|| format!("{craft:?} of {size:.1?} m each way: {taken} spots taken, {unfit} not fit"))
 }
 
 /// Where to deliver a road vehicle: a free parking space, else the side of a road. `None` if
@@ -647,6 +718,32 @@ fn find_bay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_craft_takes_the_room_it_needs_and_not_that_of_the_largest() {
+        let largest = Craft::Plane.half_size();
+        let small = half_size_of([-6.7, -3.9, -1.2], [6.7, 4.4, 1.6], largest).unwrap();
+        assert_eq!(small, (4.4, 6.7));
+        assert_eq!(half_size_of([0.0; 3], [0.0; 3], largest), None, "not known yet");
+        assert_eq!(half_size_of([f32::NAN; 3], [f32::NAN; 3], largest), None);
+        assert_eq!(half_size_of([-400.0; 3], [400.0; 3], largest), None, "nonsense");
+    }
+
+    #[test]
+    fn an_aircraft_stands_on_a_field_but_not_on_steps_or_in_a_wall() {
+        assert!(can_stand(5.0, (2.0, 0.0), Some(5.4)), "a gentle slope");
+        assert!(!can_stand(5.0, (2.0, 0.0), Some(6.0)), "a step under the wheels");
+        assert!(can_stand(5.0, (0.0, 8.0), Some(5.9)) && can_stand(5.0, (0.0, 8.0), Some(3.0)), "rough under the wings");
+        assert!(!can_stand(5.0, (0.0, 8.0), Some(7.5)), "a fence or a wall in the way of a wing");
+        assert!(!can_stand(5.0, (0.0, 8.0), None) && !can_stand(5.0, (0.0, 8.0), Some(-9.0)), "over an edge");
+    }
+
+    #[test]
+    fn a_craft_is_looked_for_in_front_first_and_then_all_around() {
+        let ways: Vec<_> = ways_to_look().collect();
+        assert_eq!(ways[0], (0.0, 0.0));
+        assert!(ways.iter().any(|&(side, _)| side.cos() < -0.9) && ways.iter().any(|&(_, further)| further >= 30.0));
+    }
 
     #[test]
     fn ahead_of_a_player_takes_the_heading_in_radians() {

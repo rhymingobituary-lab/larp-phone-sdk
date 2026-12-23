@@ -426,7 +426,7 @@ mod win_entry {
     }
 
     const NO_PARKING: &str = "No free parking. It is in My Garage";
-    const NO_WATER: &str = "No water ahead. It is in My Garage";
+    const NO_WATER: &str = "No open water here. It is in My Garage";
     const NO_ROOM: &str = "No room here. It is in My Garage";
 
     const TAB_CARS: usize = 0;
@@ -518,8 +518,11 @@ mod win_entry {
         let spaces = rt.parking.as_ref();
         match crate::catalog::craft_of(model_hash) {
             None => parking::for_delivery(ctx, &rt.registry, spaces, player, heading, model_hash).ok_or(NO_PARKING),
-            Some(craft) => parking::for_craft(ctx, &rt.registry, spaces, player, heading, craft)
-                .ok_or(if craft == parking::Craft::Boat { NO_WATER } else { NO_ROOM }),
+            Some(craft) => parking::for_craft(ctx, &rt.registry, spaces, player, heading, (model_hash, craft))
+                .map_err(|why| {
+                    rt.logger.info(&format!("nowhere for {model_hash:#x} around {player:.1?}: {why}"));
+                    if craft == parking::Craft::Boat { NO_WATER } else { NO_ROOM }
+                }),
         }
     }
 

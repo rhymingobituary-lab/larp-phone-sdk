@@ -110,7 +110,7 @@ impl UiState {
         UiPanel {
             owner: ModNamespace::WalkInDealers,
             title: "Boats & Aircraft".into(),
-            subtitle: "Delivered in front of you: face water or open ground".into(),
+            subtitle: "Delivered near you: stand by water or open ground".into(),
             selected_index: selected_index.min(offers.len().saturating_sub(1)),
             items,
             footer_hint: "Space: Buy | Ctrl: Back".into(),

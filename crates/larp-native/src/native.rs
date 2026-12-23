@@ -86,6 +86,7 @@ pub mod hashes {
     pub const GET_EVASION_STATE_FOR_PED: u64 = 0x336F_F3B1_61B9_577A;
     pub const GET_WANTED_INCIDENT_FOR_PED: u64 = 0xC608_3B9E_AAA4_6238;
     pub const GET_WANTED_SCORE: u64 = 0xB7E0_9B74_22A0_29FE;
+    pub const GET_MODEL_DIMENSIONS: u64 = 0x2FAB_5818_2347_222A;
     pub const IS_THIS_MODEL_A_HELI: u64 = 0x6241_EB3F_464A_92E9;
     pub const IS_THIS_MODEL_A_PLANE: u64 = 0x5350_7852_9427_C5E3;
     pub const IS_THIS_MODEL_A_TRAIN: u64 = 0x3E12_0E8B_03F7_3707;
@@ -790,6 +791,14 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x55, 0x48, 0x8D],
         arg_slots: 2, // ped
         return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_MODEL_DIMENSIONS,
+        name: "MISC::GET_MODEL_DIMENSIONS",
+        rva: 0x03E8_67B0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x30, 0x48],
+        arg_slots: 3, // u64 model hash + two aligned Vec3 out: nothing is written for an unknown model
+        return_kind: ReturnKind::Void,
     },
     NativeSpec {
         hash: hashes::IS_THIS_MODEL_A_HELI,
