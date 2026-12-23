@@ -164,10 +164,21 @@ pub const BOATS_AND_AIRCRAFT: &[ModelOffer] = &[
     ModelOffer { model_name: "flatdeck", model_hash: 0xC5BD_5234_49A9_3C6F, display_name: "Hulls Flatdeck", brand: "Hulls", class: VehicleClass::Boat, price: 46_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "maverick", model_hash: 0x7261_F9EA_A39B_720E, display_name: "Buckingham Maverick", brand: "Buckingham", class: VehicleClass::Helicopter, price: 780_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "buzzard", model_hash: 0x964E_35F7_7D2E_6F77, display_name: "Bottcher Buzzard", brand: "Bottcher", class: VehicleClass::Helicopter, price: 1_250_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "seasparrow", model_hash: 0xA71A_14DE_62AB_C578, display_name: "Nagasaki Sea Sparrow", brand: "Nagasaki", class: VehicleClass::Helicopter, price: 520_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "swift", model_hash: 0x82DB_2B6C_2C21_A79A, display_name: "Buckingham Swift", brand: "Buckingham", class: VehicleClass::Helicopter, price: 1_400_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "supervolito", model_hash: 0x1B71_D290_1009_EB57, display_name: "Buckingham SuperVolito", brand: "Buckingham", class: VehicleClass::Helicopter, price: 1_550_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "volatus", model_hash: 0xD1AC_77F0_E14D_BC67, display_name: "Buckingham Volatus", brand: "Buckingham", class: VehicleClass::Helicopter, price: 1_750_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "annihilator", model_hash: 0x1D27_91CE_E56C_976B, display_name: "Annihilator", brand: "Annihilator", class: VehicleClass::Helicopter, price: 1_900_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "cargobob", model_hash: 0x2716_9B29_EB40_B641, display_name: "Hauners Cargobob", brand: "Hauners", class: VehicleClass::Helicopter, price: 2_100_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "dodo", model_hash: 0xAFBE_2516_20DA_F34D, display_name: "Mammoth Dodo", brand: "Mammoth", class: VehicleClass::Plane, price: 460_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "mammatus", model_hash: 0x67A1_CBFE_0ADD_FD54, display_name: "Lapwing Mammatus", brand: "Lapwing", class: VehicleClass::Plane, price: 310_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "shamal", model_hash: 0xA12D_0ADF_B58E_0BC1, display_name: "Buckingham Shamal", brand: "Buckingham", class: VehicleClass::Plane, price: 1_150_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "nimbus", model_hash: 0xE083_1068_7813_3705, display_name: "Lapwing Nimbus", brand: "Lapwing", class: VehicleClass::Plane, price: 1_650_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "duster", model_hash: 0xA445_99A2_25B9_44EE, display_name: "Bottcher Duster", brand: "Bottcher", class: VehicleClass::Plane, price: 240_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "duster2", model_hash: 0x0170_7A89_3E97_0344, display_name: "Lapwing 300-H", brand: "Lapwing", class: VehicleClass::Plane, price: 275_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "mallard", model_hash: 0xF9C6_1F0E_9075_2BED, display_name: "Lapwing Mallard", brand: "Lapwing", class: VehicleClass::Plane, price: 540_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "airmule", model_hash: 0x36D5_B35F_2DB4_DECF, display_name: "Airmule", brand: "Airmule", class: VehicleClass::Plane, price: 690_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "216cstreamer", model_hash: 0xA10B_B1F7_EDA7_D841, display_name: "Streamer 216-C", brand: "Streamer", class: VehicleClass::Plane, price: 880_000, seats: 0, top_speed_mph: 0 },
 ];
 
 /// The offers the game has a model for. A name in its code is no proof of one: the Jetmax has none.
