@@ -148,6 +148,14 @@ In **BuckMe Foreclosures**, select **Route** from **For Sale** to set a waypoint
 
 Under **Settings**, select a row to cycle its value. **Rent Modifier** defaults to **1×**. Sale listings show the purchase price, adjusted daily rent, and in-game days of rent needed to break even at the current rate. Raid preferences include a 10–60 minute response window plus **Off**, and **Base**, **Medium**, **Hard**, or **Very Hard** for two, four, six, or eight raiders. The regular build is awaiting live raid integration.
 
+### H4x0rsRus
+
+It does what a hacker could do, and no more: it changes what is on record, not what happens in the street.
+
+- **Clear wanted level** wipes your stars, your crimes and the description the police have of you, once.
+- **Never wanted** keeps doing that for you, whenever the police have something on you.
+- **People still see you.** Witnesses can report you and you may hear it on the police radio, officers who can see you may spot you again, and gangs don't care about police records.
+
 ---
 
 ## For Mod Authors: `larp-phone-sdk` (ABI v1)
