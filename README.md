@@ -43,7 +43,7 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
 
 <table>
   <tr>
-    <td align="center"><a href="docs/images/wageslave-jobs.jpg"><img src="docs/images/wageslave-jobs.jpg" alt="WageSlave listing taxi, food, mail, truck and car delivery jobs" width="420" /></a><br>WageSlave · Jobs (before taxi and food moved to Lüser)</td>
+    <td align="center"><a href="docs/images/wageslave-jobs.jpg"><img src="docs/images/wageslave-jobs.jpg" alt="WageSlave listing mail, truck and car delivery jobs" width="420" /></a><br>WageSlave · Jobs</td>
     <td align="center"><a href="docs/images/leonida-super-autos-catalog.jpg"><img src="docs/images/leonida-super-autos-catalog.jpg" alt="Leonida Super Autos browsing the car catalog" width="420" /></a><br>Leonida Super Autos · Catalog</td>
   </tr>
 </table>
