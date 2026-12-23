@@ -165,10 +165,22 @@ impl Craft {
 /// Where someone's feet are below what the game gives as their position.
 const FEET_M: f32 = 1.0;
 
-/// Whether there may be water where `ground` was met, seen from a player at `player_z`: what is
-/// under water is well below a quay or beach.
-fn is_well_below(player_z: f32, ground: Option<f32>) -> bool {
-    ground.is_none_or(|z| z <= player_z - FEET_M - 1.2)
+/// The height of the water at `at`, if there is any there.
+fn water_at(ctx: GameContext, registry: &NativeRegistry, at: [f32; 3]) -> Option<f32> {
+    let mut height = f32::NAN;
+    let args = [NativeValue::Vec3(at), NativeValue::U64(&raw mut height as u64)];
+    let found = ctx.call(registry, hashes::GET_WATER_HEIGHT_NO_WAVES, &args);
+    // SAFETY: the native wrote `height` through the pointer above.
+    let height = unsafe { std::ptr::read_volatile(&raw const height) };
+    (found == Ok(NativeValue::Bool(true)) && height.is_finite()).then_some(height)
+}
+
+/// Whether a boat floats where the water stands at `water` over ground at `ground`, for a player at
+/// `player_z` to reach it.
+fn can_float(player_z: f32, water: f32, ground: Option<f32>) -> bool {
+    const DEEP_ENOUGH_M: f32 = 1.0;
+    const DOWN_TO_IT_M: f32 = 12.0;
+    (-2.0..=DOWN_TO_IT_M).contains(&(player_z - water)) && ground.is_none_or(|z| water - z >= DEEP_ENOUGH_M)
 }
 
 /// Points all over a rectangle around `centre`, no more than 3 m apart.
@@ -207,15 +219,18 @@ pub fn for_craft(
     let ground = |at: [f32; 3], from_above: f32| {
         ground_below(ctx, &all.natives, [at[0], at[1], player[2] + from_above]).map(|(z, _)| z)
     };
-    let is_fit = all_over(spot.pos, heading_rad, size).into_iter().all(|at| {
-        if craft == Craft::Boat {
-            let on_road = ctx.call(registry, hashes::IS_POINT_ON_ROAD, &[NativeValue::Vec3(at)]);
-            is_well_below(player[2], ground(at, 1.0)) && on_road != Ok(NativeValue::Bool(true))
-        } else {
-            ground(at, SKY_M).is_some_and(|z| (z - (player[2] - FEET_M)).abs() <= 0.8)
-        }
-    });
-    is_fit.then_some(spot)
+    let points = all_over(spot.pos, heading_rad, size);
+    if craft == Craft::Boat {
+        // Looked for from above, as water is found below where it is asked for.
+        let above = player[2] + 2.0;
+        let water = water_at(ctx, registry, [spot.pos[0], spot.pos[1], above])?;
+        let floats = points.into_iter().all(|at| {
+            water_at(ctx, registry, [at[0], at[1], above]).is_some_and(|z| can_float(player[2], z, ground(at, 1.0)))
+        });
+        return floats.then(|| VehiclePlacement::fixed([spot.pos[0], spot.pos[1], water + 0.5], spot.heading_deg));
+    }
+    let is_level = |at: [f32; 3]| ground(at, SKY_M).is_some_and(|z| (z - (player[2] - FEET_M)).abs() <= 0.8);
+    points.into_iter().all(is_level).then_some(spot)
 }
 
 /// Where to deliver a road vehicle: a free parking space, else the side of a road. `None` if
@@ -762,11 +777,12 @@ mod tests {
     }
 
     #[test]
-    fn a_boat_needs_the_ground_to_be_well_below_the_player() {
-        assert!(is_well_below(3.0, Some(-4.0)), "off a quay");
-        assert!(is_well_below(3.0, None), "too deep to tell");
-        assert!(!is_well_below(3.0, Some(2.0)), "the ground they stand on");
-        assert!(!is_well_below(3.0, Some(1.2)), "ankle deep");
+    fn a_boat_floats_where_the_water_is_deep_enough_and_in_reach() {
+        assert!(can_float(3.0, 0.5, Some(-4.0)), "off a quay");
+        assert!(can_float(1.0, 0.5, None), "too deep to tell");
+        assert!(can_float(0.2, 0.5, Some(-1.5)), "standing in it");
+        assert!(!can_float(1.6, 0.5, Some(0.1)), "ankle deep");
+        assert!(!can_float(40.0, 0.5, Some(-9.0)), "far below a bridge");
     }
 
     #[test]

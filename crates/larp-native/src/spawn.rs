@@ -356,11 +356,22 @@ pub fn set_theirs_to_use(ctx: GameContext, registry: &NativeRegistry, vehicle: E
     owned && stolen && (!is_theirs || set(hashes::SET_VEHICLE_IS_WANTED, false))
 }
 
+/// Whether the police are after the player, or looking into something they did, with stars or without.
+pub fn is_sought(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> bool {
+    const POLICE: i32 = 0;
+    let args = [NativeValue::Handle(player), NativeValue::Int(POLICE)];
+    ctx.call(registry, hashes::HAS_LAW_WANTED_INCIDENT_FOR_PED, &args) == Ok(NativeValue::Bool(true))
+}
+
 /// Makes the police forget the player's crimes and the vehicle they are in, or were last.
 pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
     let ped = NativeValue::Handle(player);
-    let _ = ctx.call(registry, hashes::CLEAR_PLAYER_WANTED_LEVEL, &[ped]);
-    let _ = ctx.call(registry, hashes::DISCARD_CRIMES_OF_PED, &[ped]);
+    // Without stars they still search for a suspect until the response itself is over.
+    for forget in
+        [hashes::DISCARD_CRIMES_OF_PED, hashes::END_LAW_RESPONSE_FOR_PED, hashes::CLEAR_PLAYER_WANTED_LEVEL]
+    {
+        let _ = ctx.call(registry, forget, &[ped]);
+    }
     let last_too = NativeValue::Bool(true);
     if let Ok(NativeValue::Handle(vehicle)) = ctx.call(registry, hashes::GET_VEHICLE_PED_IS_IN, &[ped, last_too]) {
         if vehicle.is_valid() {

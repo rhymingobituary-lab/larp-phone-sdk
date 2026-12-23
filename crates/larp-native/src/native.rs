@@ -76,6 +76,10 @@ pub mod hashes {
     pub const GET_LAST_PLAYED_SPEECH_FOR_PED: u64 = 0x8979_9669_9400_483D;
     pub const SET_VEHICLE_IS_WANTED: u64 = 0x61DE_A2C9_752A_9062;
     pub const DISCARD_CRIMES_OF_PED: u64 = 0x26C0_FED0_9E46_7C98;
+    pub const END_LAW_RESPONSE_FOR_PED: u64 = 0x9016_459C_981F_F906;
+    /// Also while there are no stars: the police look into something first.
+    pub const HAS_LAW_WANTED_INCIDENT_FOR_PED: u64 = 0xF0A0_B942_B6F7_1A39;
+    pub const GET_WATER_HEIGHT_NO_WAVES: u64 = 0x5D9D_3FC0_230C_96F5;
     pub const GET_PED_NEARBY_VEHICLES: u64 = 0x05DE_F27D_3007_9634;
     pub const GET_POSITION_BY_SIDE_OF_ROAD: u64 = 0x737F_F61B_E90B_904E;
     pub const IS_POINT_ON_ROAD: u64 = 0x03AC_94F6_EDA4_0B54;
@@ -703,6 +707,30 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x4C, 0x48, 0x8D],
         arg_slots: 2, // ped
         return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::END_LAW_RESPONSE_FOR_PED,
+        name: "LAW::_END_LAW_RESPONSE_FOR_PED",
+        rva: 0x03E8_24F0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x4C, 0x48, 0x8D],
+        arg_slots: 2, // ped
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::HAS_LAW_WANTED_INCIDENT_FOR_PED,
+        name: "LAW::_HAS_LAW_WANTED_INCIDENT_FOR_PED",
+        rva: 0x03E8_8F40,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x5C, 0x48],
+        arg_slots: 3, // ped (2) + kind of law, 0 for the police
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::GET_WATER_HEIGHT_NO_WAVES,
+        name: "WATER::GET_WATER_HEIGHT_NO_WAVES",
+        rva: 0x04A8_7930,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x40, 0x48],
+        arg_slots: 3, // Vec3 (2) + height out
+        return_kind: ReturnKind::Bool,
     },
     NativeSpec {
         hash: hashes::GET_PED_NEARBY_VEHICLES,

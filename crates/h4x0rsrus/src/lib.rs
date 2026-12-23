@@ -148,8 +148,8 @@ impl Default for HackerState {
 }
 
 /// What to say some time after the wanted level was cleared, when it can be seen whether that held.
-pub fn purge_result(wanted_level: i32) -> &'static str {
-    if wanted_level > 0 {
+pub fn purge_result(wanted_level: i32, is_sought: bool) -> &'static str {
+    if wanted_level > 0 || is_sought {
         "> [!!] LCPD still hunting. Try again"
     } else {
         "> [OK] LCPD wanted purged"
@@ -361,17 +361,19 @@ mod win_entry {
         rt.phone.tick(ctx.tick_number(), up_held, down_held);
 
         // Continuous Never Wanted spoof
-        if st.app.never_wanted && wanted_level(ctx, rt, ped_handle) > 0 {
+        let is_sought = || larp_native::spawn::is_sought(ctx, &rt.registry, ped_handle);
+        if st.app.never_wanted && (wanted_level(ctx, rt, ped_handle) > 0 || is_sought()) {
             larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
         }
         if let Some(left) = st.purge_check_ticks {
             st.purge_check_ticks = left.checked_sub(1);
             if left == 0 {
                 let wanted = wanted_level(ctx, rt, ped_handle);
-                rt.logger.info(&format!("purge: wanted level is now {wanted}"));
-                st.app.status_line = purge_result(wanted).to_string();
+                let sought = is_sought();
+                rt.logger.info(&format!("purge: wanted level is now {wanted}, sought: {sought}"));
+                st.app.status_line = purge_result(wanted, sought).to_string();
                 if let Some(notifier) = rt.notifier {
-                    let text = if wanted > 0 { "Police are still after you" } else { "Wanted level cleared!" };
+                    let text = if wanted > 0 || sought { "Police are still after you" } else { "Wanted level cleared!" };
                     unsafe { notifier.post_mobile_card("H4x0rsRus", text, 4.0) };
                 }
             }
@@ -526,7 +528,7 @@ mod win_entry {
                 }
                 HackerTab::Police => {
                     if st.app.selected == 0 {
-                        rt.logger.info(&format!("purge: wanted level was {}", wanted_level(ctx, rt, ped_handle)));
+                        rt.logger.info(&format!("purge: wanted level was {}, sought: {}", wanted_level(ctx, rt, ped_handle), is_sought()));
                         larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
                         st.app.status_line = "> Purging LCPD records...".to_string();
                         st.purge_check_ticks = Some(PURGE_CHECK_TICKS);
@@ -705,7 +707,8 @@ mod tests {
         assert!(s_pol.rows[0].subtitle.contains("3*"));
         assert_eq!(s_pol.rows[1].badge, "[OFF]");
 
-        assert!(purge_result(0).contains("[OK]") && purge_result(2).contains("still"));
+        assert!(purge_result(0, false).contains("[OK]")
+            && [(2, true), (2, false), (0, true)].iter().all(|&(stars, sought)| purge_result(stars, sought).contains("still")));
 
         st.never_wanted = true;
         let s_pol_on = st.build_screen(8_905, 0);

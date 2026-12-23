@@ -385,7 +385,8 @@ mod win_entry {
     use larp_native::vehicles::NearbyVehicles;
     use larp_native::xgamesave_hook::XGameSaveProbe;
 
-    const SPAWN_TIMEOUT_MS: i32 = 12_000;
+    /// Boats and aircraft can take the game a good while to load.
+    const SPAWN_TIMEOUT_MS: i32 = 45_000;
     const DELIVERY_STAGE_RADIUS_M: f32 = 95.0;
 
     struct PendingVehicleSpawn {
@@ -723,7 +724,10 @@ mod win_entry {
                     st.pending_spawn = Some(req);
                 }
                 other => {
-                    rt.logger.warn(&format!("vehicle spawn ended: {other:?}"));
+                    let is_known = ctx.call(&rt.registry, hashes::IS_MODEL_VALID, &[NativeValue::U64(req.model_hash)]);
+                    rt.logger.warn(&format!(
+                        "vehicle spawn ended: {other:?} model={:#x} known to the game: {is_known:?}", req.model_hash
+                    ));
                     if let Some(ds) = st.delivery_stage.as_mut() {
                         ds.vehicle.spawn_failed();
                     }
