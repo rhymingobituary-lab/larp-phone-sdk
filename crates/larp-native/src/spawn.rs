@@ -356,17 +356,57 @@ pub fn set_theirs_to_use(ctx: GameContext, registry: &NativeRegistry, vehicle: E
     owned && stolen && (!is_theirs || set(hashes::SET_VEHICLE_IS_WANTED, false))
 }
 
-/// Whether the police are after the player, or looking into something they did, with stars or without.
-pub fn is_sought(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> bool {
-    const POLICE: i32 = 0;
-    let args = [NativeValue::Handle(player), NativeValue::Int(POLICE)];
-    ctx.call(registry, hashes::HAS_LAW_WANTED_INCIDENT_FOR_PED, &args) == Ok(NativeValue::Bool(true))
+/// What the police have on the player, beside the stars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoliceFile {
+    pub score: Option<i32>,
+    /// The case they are on, and one that has ended but is still kept.
+    pub incident: Option<i32>,
+    pub ended_incident: Option<i32>,
+    pub evasion: Option<i32>,
+    /// Whether they would know the player by their looks or their face: the red stars.
+    pub looks: Option<i32>,
+    pub face: Option<i32>,
+}
+
+impl PoliceFile {
+    /// What the game answers when they would know the player.
+    const KNOWN: i32 = 3;
+
+    pub fn read(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> Self {
+        let ped = NativeValue::Handle(player);
+        let ask = |native, args: &[NativeValue]| match ctx.call(registry, native, args) {
+            Ok(NativeValue::Int(answer)) => Some(answer),
+            _ => None,
+        };
+        let (zero, no, yes) = (NativeValue::Int(0), NativeValue::Bool(false), NativeValue::Bool(true));
+        let area_here = [ped, zero, no, zero, no, no];
+        Self {
+            score: ask(hashes::GET_WANTED_SCORE, &[ped]),
+            incident: ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, zero, no]),
+            ended_incident: ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, zero, yes]),
+            evasion: ask(hashes::GET_EVASION_STATE_FOR_PED, &[ped, zero, yes]),
+            looks: ask(hashes::GET_RECOGNITION_STATE_FOR_PED_APPEARANCE, &area_here),
+            face: ask(hashes::GET_RECOGNITION_STATE_FOR_PED_IDENTITY, &area_here),
+        }
+    }
+
+    /// Whether they still look for the player, or would know them on sight.
+    pub fn is_open(self) -> bool {
+        self.incident.is_some_and(|id| id != -1) || [self.looks, self.face].contains(&Some(Self::KNOWN))
+    }
 }
 
 /// Makes the police forget the player's crimes and the vehicle they are in, or were last.
 pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
     let ped = NativeValue::Handle(player);
-    // Without stars they still search for a suspect until the response itself is over.
+    // Stars that have turned red are not in the wanted level: the police know what the player looks
+    // like. That goes first, while the case it belongs to is still open, or it would outlive it.
+    let here = NativeValue::Int(0);
+    let _ = ctx.call(registry, hashes::CLEAR_PED_LAW_JURISDICTION, &[ped, here]);
+    for record in [false, true] {
+        let _ = ctx.call(registry, hashes::CLEAR_CRIME_RECORD_FOR_PED, &[ped, NativeValue::Bool(record)]);
+    }
     for forget in
         [hashes::DISCARD_CRIMES_OF_PED, hashes::END_LAW_RESPONSE_FOR_PED, hashes::CLEAR_PLAYER_WANTED_LEVEL]
     {
@@ -419,6 +459,17 @@ pub fn register_owned_vehicle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_police_file_is_open_while_they_search_or_would_know_the_player() {
+        let clean = PoliceFile {
+            score: Some(0), incident: Some(-1), ended_incident: Some(7), evasion: Some(0), looks: Some(1), face: Some(1),
+        };
+        assert!(!clean.is_open(), "an ended case is no search");
+        assert!(PoliceFile { incident: Some(7), ..clean }.is_open());
+        assert!(PoliceFile { looks: Some(3), ..clean }.is_open(), "red stars");
+        assert!(PoliceFile { face: Some(3), ..clean }.is_open(), "red stars");
+    }
 
     #[test]
     fn vehicle_create_request_matches_gta6_1021_layout() {

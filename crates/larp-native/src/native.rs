@@ -77,8 +77,14 @@ pub mod hashes {
     pub const SET_VEHICLE_IS_WANTED: u64 = 0x61DE_A2C9_752A_9062;
     pub const DISCARD_CRIMES_OF_PED: u64 = 0x26C0_FED0_9E46_7C98;
     pub const END_LAW_RESPONSE_FOR_PED: u64 = 0x9016_459C_981F_F906;
-    /// Also while there are no stars: the police look into something first.
-    pub const HAS_LAW_WANTED_INCIDENT_FOR_PED: u64 = 0xF0A0_B942_B6F7_1A39;
+    /// Wipes what the police of an area (0: the one the ped is in) know of a ped: looks, face, weapon.
+    pub const CLEAR_PED_LAW_JURISDICTION: u64 = 0x0E31_A388_B191_3533;
+    pub const CLEAR_CRIME_RECORD_FOR_PED: u64 = 0xDE5E_897C_7604_1647;
+    pub const GET_RECOGNITION_STATE_FOR_PED_APPEARANCE: u64 = 0x1386_2361_F7FD_A81F;
+    pub const GET_RECOGNITION_STATE_FOR_PED_IDENTITY: u64 = 0xB436_A07F_7A99_227E;
+    pub const GET_EVASION_STATE_FOR_PED: u64 = 0x336F_F3B1_61B9_577A;
+    pub const GET_WANTED_INCIDENT_FOR_PED: u64 = 0xC608_3B9E_AAA4_6238;
+    pub const GET_WANTED_SCORE: u64 = 0xB7E0_9B74_22A0_29FE;
     pub const IS_THIS_MODEL_A_BOAT: u64 = 0xA48B_C4EA_8663_0383;
     pub const GET_WATER_HEIGHT_NO_WAVES: u64 = 0x5D9D_3FC0_230C_96F5;
     pub const GET_PED_NEARBY_VEHICLES: u64 = 0x05DE_F27D_3007_9634;
@@ -718,12 +724,60 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         return_kind: ReturnKind::Void,
     },
     NativeSpec {
-        hash: hashes::HAS_LAW_WANTED_INCIDENT_FOR_PED,
-        name: "LAW::_HAS_LAW_WANTED_INCIDENT_FOR_PED",
-        rva: 0x03E8_8F40,
-        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x5C, 0x48],
-        arg_slots: 3, // ped (2) + kind of law, 0 for the police
-        return_kind: ReturnKind::Bool,
+        hash: hashes::CLEAR_PED_LAW_JURISDICTION,
+        name: "LAW::_CLEAR_PED_LAW_JURISDICTION",
+        rva: 0x03E8_31F0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x51, 0x48, 0x8D],
+        arg_slots: 3, // ped (2) + area
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::CLEAR_CRIME_RECORD_FOR_PED,
+        name: "LAW::_CLEAR_CRIME_RECORD_FOR_PED",
+        rva: 0x03E8_2FA0,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x54, 0x48, 0x8D],
+        arg_slots: 3, // ped (2) + which of the two records
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_RECOGNITION_STATE_FOR_PED_APPEARANCE,
+        name: "LAW::_GET_RECOGNITION_STATE_FOR_PED_APPEARANCE",
+        rva: 0x03E8_71C0,
+        expected_prologue: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89],
+        arg_slots: 7, // ped (2) + area + three switches, with an unused slot after the first
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_RECOGNITION_STATE_FOR_PED_IDENTITY,
+        name: "LAW::_GET_RECOGNITION_STATE_FOR_PED_IDENTITY",
+        rva: 0x03E8_7270,
+        expected_prologue: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89],
+        arg_slots: 7, // ped (2) + area + three switches, with an unused slot after the first
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_EVASION_STATE_FOR_PED,
+        name: "LAW::_GET_EVASION_STATE_FOR_PED",
+        rva: 0x03E8_5610,
+        expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x65],
+        arg_slots: 4, // ped (2) + slot + also ended ones
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_WANTED_INCIDENT_FOR_PED,
+        name: "LAW::_GET_WANTED_INCIDENT_FOR_PED",
+        rva: 0x03E8_8160,
+        expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x65],
+        arg_slots: 4, // ped (2) + slot + also ended ones
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_WANTED_SCORE,
+        name: "LAW::GET_WANTED_SCORE",
+        rva: 0x03E8_8620,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x55, 0x48, 0x8D],
+        arg_slots: 2, // ped
+        return_kind: ReturnKind::Int,
     },
     NativeSpec {
         hash: hashes::IS_THIS_MODEL_A_BOAT,

@@ -361,16 +361,17 @@ mod win_entry {
         rt.phone.tick(ctx.tick_number(), up_held, down_held);
 
         // Continuous Never Wanted spoof
-        let is_sought = || larp_native::spawn::is_sought(ctx, &rt.registry, ped_handle);
-        if st.app.never_wanted && (wanted_level(ctx, rt, ped_handle) > 0 || is_sought()) {
+        let police = || larp_native::spawn::PoliceFile::read(ctx, &rt.registry, ped_handle);
+        if st.app.never_wanted && (wanted_level(ctx, rt, ped_handle) > 0 || police().is_open()) {
             larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
         }
         if let Some(left) = st.purge_check_ticks {
             st.purge_check_ticks = left.checked_sub(1);
             if left == 0 {
                 let wanted = wanted_level(ctx, rt, ped_handle);
-                let sought = is_sought();
-                rt.logger.info(&format!("purge: wanted level is now {wanted}, sought: {sought}"));
+                let file = police();
+                let sought = file.is_open();
+                rt.logger.info(&format!("purge: wanted level is now {wanted}, police: {file:?}"));
                 st.app.status_line = purge_result(wanted, sought).to_string();
                 if let Some(notifier) = rt.notifier {
                     let text = if wanted > 0 || sought { "Police are still after you" } else { "Wanted level cleared!" };
@@ -528,7 +529,7 @@ mod win_entry {
                 }
                 HackerTab::Police => {
                     if st.app.selected == 0 {
-                        rt.logger.info(&format!("purge: wanted level was {}, sought: {}", wanted_level(ctx, rt, ped_handle), is_sought()));
+                        rt.logger.info(&format!("purge: wanted level was {}, police: {:?}", wanted_level(ctx, rt, ped_handle), police()));
                         larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
                         st.app.status_line = "> Purging LCPD records...".to_string();
                         st.purge_check_ticks = Some(PURGE_CHECK_TICKS);
