@@ -32,6 +32,13 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/luser-fee-1.jpg"><img src="docs/images/luser-fee-1.jpg" alt="On the scooter, a message from Lüser: As part of your contract we have deducted $421" width="420" /></a><br>Payday, part one</td>
+    <td align="center"><a href="docs/images/luser-fee-2.jpg"><img src="docs/images/luser-fee-2.jpg" alt="The message goes on: for your vehicle rental! Thanks, Lüser!" width="420" /></a><br>Payday, part two</td>
+  </tr>
+</table>
+
 ### Phone apps
 
 <table>
