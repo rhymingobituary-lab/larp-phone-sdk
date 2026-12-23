@@ -78,6 +78,7 @@ mod win_entry {
 
     use super::*;
     use crate::fare;
+    use crate::inside::{WayIn, OUTDOORS};
     use crate::carry::{in_front_of_till, is_on_level, near_the_door, Cargo, Carry, CarryChange, Seen, Spot};
     use larp_native::bank::LiveBank;
     use larp_native::ui::ModNamespace;
@@ -90,6 +91,7 @@ mod win_entry {
     use larp_native::native::{hashes, EntityHandle, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
     use larp_native::native_phone::SharedNativePhone;
     use larp_native::notify::LiveNotifier;
+    use larp_native::doors::Doors;
     use larp_native::parking::{self, VehiclePlacement};
     use larp_native::ped::{self, StagedPed};
     use larp_native::peds::nearby_peds;
@@ -228,7 +230,10 @@ mod win_entry {
         near_food_since_ms: Option<i32>,
         skip_till: bool,
         inside: crate::inside::InsideWatch,
+        shut: crate::inside::ShutWatch,
         next_inside_look_ms: i32,
+        /// The ways in at the last look, or that the game could not tell.
+        ways_logged: Option<Option<Vec<WayIn>>>,
         prop: CarriedProp,
     }
 
@@ -328,6 +333,7 @@ mod win_entry {
     struct LiveRuntime {
         registry: NativeRegistry,
         parking: Option<parking::Parking>,
+        doors: Option<Doors>,
         waypoint: Option<LiveWaypoint>,
         plates: Option<LivePlates>,
         bank: Option<LiveBank>,
@@ -645,16 +651,49 @@ mod win_entry {
         Some(spot)
     }
 
-    /// Whether there is an inside at or around `place`, or None if the game cannot be asked.
-    fn has_inside(ctx: GameContext, rt: &LiveRuntime, place: [f32; 3]) -> Option<bool> {
+    /// The inside at `at`, or None if the game cannot be asked.
+    fn inside_at(ctx: GameContext, rt: &LiveRuntime, at: [f32; 3]) -> Option<i32> {
+        match ctx.call(&rt.registry, hashes::GET_INTERIOR_AT_COORDS, &[NativeValue::Vec3(at)]) {
+            Ok(NativeValue::Int(inside)) => Some(inside),
+            _ => None,
+        }
+    }
+
+    /// The inside nearest to `place`, or None if the game cannot be asked.
+    fn inside_of(ctx: GameContext, rt: &LiveRuntime, place: [f32; 3]) -> Option<i32> {
         for at in crate::inside::points_around(place) {
-            match ctx.call(&rt.registry, hashes::GET_INTERIOR_AT_COORDS, &[NativeValue::Vec3(at)]) {
-                Ok(NativeValue::Int(0)) => {}
-                Ok(NativeValue::Int(_)) => return Some(true),
-                _ => return None,
+            match inside_at(ctx, rt, at)? {
+                OUTDOORS => {}
+                inside => return Some(inside),
             }
         }
-        Some(false)
+        Some(OUTDOORS)
+    }
+
+    /// The doors from outdoors into `inside`, that of `place`, or None if the game cannot tell all.
+    fn ways_into(ctx: GameContext, rt: &LiveRuntime, place: [f32; 3], inside: i32) -> Option<Vec<WayIn>> {
+        // Its doors may be on the far side of it.
+        const DOORS_WITHIN_M: f32 = crate::inside::LOOK_WITHIN_M + 5.0;
+        let doors = rt.doors.as_ref()?.near(ctx, &rt.registry, place, DOORS_WITHIN_M)?;
+        let mut ways = Vec::new();
+        for door in doors {
+            let mut sides = Vec::new();
+            for at in crate::inside::points_beside(door.pos) {
+                sides.push((at, inside_at(ctx, rt, at)?));
+            }
+            ways.extend(WayIn::from_sides(door.pos, door.is_locked, &sides, inside));
+        }
+        Some(ways)
+    }
+
+    /// Where food waits outside a locked door, `at` being before it.
+    fn spot_before(ctx: GameContext, rt: &LiveRuntime, at: [f32; 3]) -> Spot {
+        // The nearest place to stand may be behind the door. Asked above the floor, as elsewhere.
+        let is_outside = |pos: [f32; 3]| inside_at(ctx, rt, [pos[0], pos[1], pos[2] + 1.0]) == Some(OUTDOORS);
+        let pos = gps::standing_point(ctx, &rt.registry, at)
+            .filter(|&pos| is_on_level(at, pos) && is_outside(pos))
+            .unwrap_or(at);
+        Spot { pos, reach: SPOT_REACH_M, height: SPOT_HEIGHT_M }
     }
 
     /// Where the food waits. Settled when the player walks in, as only then is the inside sure to
@@ -675,10 +714,24 @@ mod win_entry {
         // Nobody is kept waiting where there is no inside.
         if !food.skip_till && seen.now_ms >= food.next_inside_look_ms {
             food.next_inside_look_ms = seen.now_ms.saturating_add(crate::inside::LOOK_EVERY_MS);
-            let found = has_inside(ctx, rt, venue);
-            if food.inside.is_outdoors(found, away, seen.now_ms) {
+            let found = inside_of(ctx, rt, venue);
+            if food.inside.is_outdoors(found.map(|inside| inside != OUTDOORS), away, seen.now_ms) {
                 rt.logger.info(&format!("no inside around {venue:.1?}: food outside"));
                 food.skip_till = true;
+            }
+            // Whoever is in already has no use for food outside.
+            let is_worth_a_look = away <= crate::inside::SURE_WITHIN_M && food.inside_since_ms.is_none();
+            if let Some(inside) = found.filter(|&inside| inside != OUTDOORS && is_worth_a_look) {
+                let ways = ways_into(ctx, rt, venue, inside);
+                if food.ways_logged.as_ref() != Some(&ways) {
+                    rt.logger.info(&format!("ways into {inside:#x} at {venue:.1?}: {ways:.1?}"));
+                    food.ways_logged = Some(ways.clone());
+                }
+                if let Some(at) = food.shut.before_door(ways.as_deref(), venue, seen.now_ms) {
+                    let spot = spot_before(ctx, rt, at);
+                    rt.logger.info(&format!("the place at {venue:.1?} is locked: food before the door, {spot:.1?}"));
+                    return Some(spot);
+                }
             }
         }
         if food.skip_till {
@@ -2025,6 +2078,7 @@ mod win_entry {
         let _ = LIVE_RUNTIME.set(LiveRuntime {
             registry,
             parking: parking::bind(&image),
+            doors: Doors::bind(&image),
             waypoint: LiveWaypoint::bind(&image),
             plates: LivePlates::bind(&image),
             bank,

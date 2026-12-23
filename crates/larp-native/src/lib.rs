@@ -9,6 +9,7 @@
 
 pub mod bank;
 pub mod bootstrap;
+pub mod doors;
 pub mod gps;
 pub mod hook;
 pub mod hud;
