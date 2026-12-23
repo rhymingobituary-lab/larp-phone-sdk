@@ -172,7 +172,7 @@ mod win_entry {
             let cfg = Config::parse_or_vanilla(&text);
             logger.info(&format!(
                 "loaded config from {} (gang_spots={:?}, petty={:?}, debug_cue={})",
-                path.display(),
+                "police-response.conf",
                 cfg.delay_for(Category::Gang),
                 cfg.delay_for(Category::Petty),
                 cfg.debug_cue
@@ -191,7 +191,7 @@ mod win_entry {
             let _ = std::fs::write(&path, default_text);
             logger.info(&format!(
                 "wrote default config to {} (gang_spots=360s, others=vanilla)",
-                path.display()
+                "police-response.conf"
             ));
             Config::default()
         }
