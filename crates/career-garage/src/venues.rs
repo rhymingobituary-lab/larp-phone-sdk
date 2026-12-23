@@ -6,12 +6,14 @@
 
 use crate::jobs::{JobKind, Point};
 
-/// Authentic `1.0.2.1` work vehicle specification, including optional factory preset hash
+/// Authentic `1.0.2.1` work vehicle specification, including optional extra parts
 /// (e.g. `Stanier G2 Taxi 1` = `0x56C55834`) and taxi roof-light toggle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobVehicleSpec {
     pub model_hash: u64,
-    pub preset_hash: Option<u32>,
+    /// Single parts to add to the vehicle as it comes. Not a whole factory version: that swaps the
+    /// body for one the game may never show (the taxi on 23 Dec).
+    pub extra_parts: &'static [u32],
     pub taxi_lights: bool,
     pub display_name: &'static str,
 }
@@ -24,42 +26,69 @@ pub struct JobVenue {
     pub pos: Point,
 }
 
-/// Verified GTA VI `1.0.2.1` factory preset for `Stanier G2 Taxi 1` (`stanierg2`).
-pub const PRESET_STANIER_G2_TAXI_1: u32 = 0x56C5_5834;
+impl JobVehicleSpec {
+    /// Whether it is got on rather than in: only the food bike, not its spare.
+    pub fn is_bike(&self) -> bool {
+        self.model_hash == vehicle_spec_for(JobKind::Food).model_hash
+    }
+}
+
+/// The roof part of the factory version "Stanier G2 Taxi 1" (0x56C55834), as read in game.
+pub const TAXI_ROOF_SIGN: u32 = 0x0C09_6441;
 
 /// Returns the authentic `1.0.2.1` work vehicle & factory preset for `job`.
 pub const fn vehicle_spec_for(job: JobKind) -> JobVehicleSpec {
     match job {
         JobKind::Taxi => JobVehicleSpec {
             model_hash: 0xBF0A_70C5_2349_C98F, // stanierg2
-            preset_hash: Some(PRESET_STANIER_G2_TAXI_1),
+            extra_parts: &[TAXI_ROOF_SIGN],
             taxi_lights: true,
             display_name: "Stanier G2 Taxi",
         },
-        JobKind::Pizza => JobVehicleSpec {
-            model_hash: 0x10D3_23D5_55AC_74DB, // sanchez
-            preset_hash: None,
+        JobKind::Food => JobVehicleSpec {
+            model_hash: 0xA4E8_29B7_E368_EF47, // nimbe, a scooter with a top box
+            extra_parts: &[],
             taxi_lights: false,
-            display_name: "Delivery Sanchez",
+            display_name: "Nagasaki Nimbe",
         },
         JobKind::Mail => JobVehicleSpec {
             model_hash: 0xEFBD_E46D_13A6_E565, // boxville
-            preset_hash: None,
+            extra_parts: &[],
             taxi_lights: false,
             display_name: "Brute Boxville",
         },
         JobKind::Truck => JobVehicleSpec {
             model_hash: 0xA2D9_8D0B_FF75_BABB, // hauler
-            preset_hash: None,
+            extra_parts: &[],
             taxi_lights: false,
             display_name: "Cartright Hauler",
         },
         JobKind::CarDelivery => JobVehicleSpec {
             model_hash: 0xF061_C096_18DF_81F2, // comet7
-            preset_hash: None,
+            extra_parts: &[],
             taxi_lights: false,
             display_name: "Pfister Comet S2",
         },
+    }
+}
+
+/// The plate of a work vehicle: LUSER and three digits, as plates have no umlauts.
+pub fn work_plate(seed: u32) -> String {
+    // Neighbouring seeds give plates that look unrelated.
+    format!("LUSER{:03}", (seed.wrapping_mul(0x9E37_79B1) >> 8) % 1_000)
+}
+
+/// What to use if the work vehicle does not appear: one that is known to, where the usual one is
+/// not. `None` means trying the same again.
+pub const fn spare_vehicle_for(job: JobKind) -> Option<JobVehicleSpec> {
+    match job {
+        JobKind::Food => Some(JobVehicleSpec {
+            model_hash: 0xBCAF_15C8_4573_7BDD, // vivanite, a minivan
+            extra_parts: &[],
+            taxi_lights: false,
+            display_name: "Karin Vivanite",
+        }),
+        _ => None,
     }
 }
 
@@ -85,13 +114,28 @@ pub const TAXI_VENUES: &[JobVenue] = &[
         pos: Point::new(1890.6, 1601.2, 5.3),
     },
     JobVenue {
-        name: "Port Gellhorn Motel Stand",
+        name: "Taco Bomb Gellhorn",
         district: "Port Gellhorn",
-        pos: Point::new(-5362.8, 3483.1, 67.3),
+        pos: Point::new(-5248.1, 3513.3, 65.2),
+    },
+    JobVenue {
+        name: "Delights Cabaret",
+        district: "Port Gellhorn",
+        pos: Point::new(-6378.7, 3579.2, 7.6),
+    },
+    JobVenue {
+        name: "Kingpin Bowling",
+        district: "Port Gellhorn",
+        pos: Point::new(-6414.8, 3215.6, 5.5),
+    },
+    JobVenue {
+        name: "Bargain World",
+        district: "Port Gellhorn",
+        pos: Point::new(-6366.4, 2774.5, 11.4),
     },
 ];
 
-pub const PIZZA_VENUES: &[JobVenue] = &[
+pub const FOOD_VENUES: &[JobVenue] = &[
     JobVenue {
         name: "Pizza Pete",
         district: "Crosstown",
@@ -116,6 +160,21 @@ pub const PIZZA_VENUES: &[JobVenue] = &[
         name: "Taco Bomb Gellhorn",
         district: "Port Gellhorn",
         pos: Point::new(-5248.1, 3513.3, 65.2),
+    },
+    JobVenue {
+        name: "Asian Fusion",
+        district: "Port Gellhorn",
+        pos: Point::new(-6331.1, 3292.3, 5.8),
+    },
+    JobVenue {
+        name: "Po' Co Po'Boys",
+        district: "Port Gellhorn",
+        pos: Point::new(-6334.7, 3493.5, 7.0),
+    },
+    JobVenue {
+        name: "Grill Seekers",
+        district: "Port Gellhorn",
+        pos: Point::new(-6573.9, 3759.6, 7.4),
     },
 ];
 
@@ -201,7 +260,7 @@ pub const CAR_DELIVERY_VENUES: &[JobVenue] = &[
 pub fn venues_for(job: JobKind) -> &'static [JobVenue] {
     match job {
         JobKind::Taxi => TAXI_VENUES,
-        JobKind::Pizza => PIZZA_VENUES,
+        JobKind::Food => FOOD_VENUES,
         JobKind::Mail => MAIL_VENUES,
         JobKind::Truck => TRUCK_VENUES,
         JobKind::CarDelivery => CAR_DELIVERY_VENUES,
@@ -236,15 +295,41 @@ mod tests {
             let spec = vehicle_spec_for(job);
             assert_ne!(spec.model_hash, 0);
         }
-        assert_eq!(vehicle_spec_for(JobKind::Taxi).preset_hash, Some(PRESET_STANIER_G2_TAXI_1));
+        assert_eq!(vehicle_spec_for(JobKind::Taxi).extra_parts, [TAXI_ROOF_SIGN]);
         assert!(vehicle_spec_for(JobKind::Taxi).taxi_lights);
 
+        assert!(vehicle_spec_for(JobKind::Food).is_bike() && !vehicle_spec_for(JobKind::Taxi).is_bike());
+        assert!(!spare_vehicle_for(JobKind::Food).unwrap().is_bike());
+        assert_ne!(spare_vehicle_for(JobKind::Food).unwrap().model_hash, vehicle_spec_for(JobKind::Food).model_hash);
+
         // Near Crosstown should pick Pizza Pete.
-        let v = nearest_venue(JobKind::Pizza, [-600.0, 650.0, 3.0]);
+        let v = nearest_venue(JobKind::Food, [-600.0, 650.0, 3.0]);
         assert_eq!(v.name, "Pizza Pete");
 
-        // Near Port Gellhorn should pick Port Gellhorn Motel Stand for Taxi.
-        let t = nearest_venue(JobKind::Taxi, [-5400.0, 3500.0, 60.0]);
-        assert_eq!(t.name, "Port Gellhorn Motel Stand");
+    }
+
+    #[test]
+    fn work_vehicles_keep_their_body_and_get_our_plates() {
+        let plates: Vec<_> = (0..200).map(work_plate).collect();
+        assert!(plates.iter().all(|p| p.len() == 8 && p.starts_with("LUSER") && p[5..].parse::<u16>().is_ok()));
+        assert!(plates.windows(2).all(|two| two[0] != two[1]));
+    }
+
+    #[test]
+    fn port_gellhorn_jobs_start_at_a_fitting_business_near_the_player() {
+        // Where the player stood on 23 Dec, when food meant a 1.1 km ride past other restaurants.
+        for (job, player) in [
+            (JobKind::Food, [-6386.0, 3622.0, 8.0]),
+            (JobKind::Taxi, [-6386.0, 3622.0, 8.0]),
+            (JobKind::Taxi, [-6400.0, 3200.0, 5.0]),
+            (JobKind::Taxi, [-6350.0, 2780.0, 11.0]),
+            (JobKind::Taxi, [-5362.0, 3483.0, 67.0]),
+        ] {
+            let venue = nearest_venue(job, player);
+            let away = (venue.pos.x - player[0]).hypot(venue.pos.y - player[1]);
+            assert!(away < 250.0, "{job:?}: {} is {away:.0} m away", venue.name);
+            let is_fitting = !venue.name.contains("Motel") && !venue.name.contains("Gas");
+            assert!(is_fitting, "{job:?}: {}", venue.name);
+        }
     }
 }

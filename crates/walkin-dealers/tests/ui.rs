@@ -1,5 +1,7 @@
 use larp_native::hook::OwnedTickHub;
 use larp_native::input::{InputArbiter, InputTracker, KeyCode};
+use larp_native::notify::fits_on_card;
+use larp_walkin_dealers::purchase::{BuyError, DeliveryMode};
 use larp_native::profile;
 use larp_native::save::SaveIdentity;
 use larp_native::tick::{GameContext, ScriptContextProof, TickRegistration};
@@ -10,6 +12,24 @@ use larp_walkin_dealers::purchase::BankBalance;
 use larp_walkin_dealers::stands::ObservedVehicle;
 use larp_walkin_dealers::ui::{Language, UiState};
 use larp_walkin_dealers::DealersMod;
+
+#[test]
+fn every_dealer_message_fits_on_the_phone_card() {
+    let too_poor = BuyError::InsufficientFunds { balance: 0, required: 9_999_999 };
+    for lang in [Language::En, Language::De] {
+        let mut texts: Vec<String> = [&too_poor, &BuyError::DeliveryOccupied, &BuyError::MissionActive]
+            .map(|e| UiState::error_toast(e, lang))
+            .into();
+        for dealer in DealerCatalog::default_leonida().dealers() {
+            let name = if lang == Language::En { dealer.name_en } else { dealer.name_de };
+            texts.push(UiState::delivery_toast("'19 Bravado Buffalo", name, lang));
+            texts.push(UiState::delivery_toast_for_mode("x", name, DeliveryMode::DeliverLocally, lang));
+        }
+        for text in texts {
+            assert!(fits_on_card(&text), "cut off: {text}");
+        }
+    }
+}
 
 #[test]
 fn supports_english_german_ui_and_map_marker_lifecycle() {

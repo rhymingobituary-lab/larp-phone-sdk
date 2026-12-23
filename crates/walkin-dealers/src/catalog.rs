@@ -98,13 +98,10 @@ pub const VERIFIED_VEHICLES: &[ModelOffer] = &[
     ModelOffer { model_name: "cheetah2", model_hash: 0xA7F6_AF9F_0637_077C, display_name: "'95 Grotti Cheetah", brand: "Grotti", class: VehicleClass::SportsClassic, price: 215_000, seats: 2, top_speed_mph: 186 },
     ModelOffer { model_name: "infernus2", model_hash: 0x5416_13F9_417C_82BA, display_name: "'96 Pegassi Infernus", brand: "Pegassi", class: VehicleClass::SportsClassic, price: 225_000, seats: 2, top_speed_mph: 188 },
     ModelOffer { model_name: "cometretro", model_hash: 0xD13C_8787_9EDB_AE35, display_name: "'88 Pfister Comet", brand: "Pfister", class: VehicleClass::SportsClassic, price: 148_000, seats: 2, top_speed_mph: 175 },
-    ModelOffer { model_name: "tornado4", model_hash: 0x3643_ADDE_93BE_E9D4, display_name: "Declasse Tornado", brand: "Declasse", class: VehicleClass::SportsClassic, price: 42_000, seats: 2, top_speed_mph: 132 },
     ModelOffer { model_name: "moocher", model_hash: 0x071F_190F_26C0_24CC, display_name: "'83 Willard Moocher", brand: "Willard", class: VehicleClass::SportsClassic, price: 34_000, seats: 4, top_speed_mph: 128 },
     // Muscle
-    ModelOffer { model_name: "gauntlet", model_hash: 0xEFB6_6E4C_27A5_07ED, display_name: "Bravado Gauntlet", brand: "Bravado", class: VehicleClass::Muscle, price: 52_000, seats: 2, top_speed_mph: 160 },
     ModelOffer { model_name: "gauntlet4", model_hash: 0x1E4C_5B33_9626_C217, display_name: "Bravado Gauntlet Hellfire", brand: "Bravado", class: VehicleClass::Muscle, price: 96_000, seats: 2, top_speed_mph: 176 },
     ModelOffer { model_name: "dominator7", model_hash: 0xC9B1_8CF6_B7CC_F553, display_name: "Vapid Dominator ASP", brand: "Vapid", class: VehicleClass::Muscle, price: 88_000, seats: 2, top_speed_mph: 174 },
-    ModelOffer { model_name: "peyote2", model_hash: 0x0088_A113_3A09_3AAD, display_name: "Vapid Peyote Gasser", brand: "Vapid", class: VehicleClass::Muscle, price: 74_000, seats: 2, top_speed_mph: 158 },
     ModelOffer { model_name: "picador", model_hash: 0x0BF6_0E40_7434_5147, display_name: "'72 Declasse Picador", brand: "Declasse", class: VehicleClass::Muscle, price: 31_000, seats: 2, top_speed_mph: 138 },
     ModelOffer { model_name: "yosemite", model_hash: 0x3A3B_70BC_9FAE_DEE9, display_name: "'67 Declasse Yosemite", brand: "Declasse", class: VehicleClass::Muscle, price: 46_000, seats: 2, top_speed_mph: 145 },
     ModelOffer { model_name: "blast", model_hash: 0xFDA9_BEA1_D416_F987, display_name: "Mer-Can Blast", brand: "Mer-Can", class: VehicleClass::Muscle, price: 63_000, seats: 2, top_speed_mph: 162 },
@@ -122,7 +119,6 @@ pub const VERIFIED_VEHICLES: &[ModelOffer] = &[
     ModelOffer { model_name: "riata", model_hash: 0x1798_B68C_10F9_C5D6, display_name: "Vapid Riata", brand: "Vapid", class: VehicleClass::OffRoad, price: 66_000, seats: 2, top_speed_mph: 135 },
     ModelOffer { model_name: "sandking_4dr", model_hash: 0x5414_B212_485D_F7C9, display_name: "Vapid Sandking XL", brand: "Vapid", class: VehicleClass::OffRoad, price: 54_000, seats: 4, top_speed_mph: 130 },
     // Sedans
-    ModelOffer { model_name: "cognoscenti", model_hash: 0x76E8_A9BA_E0C0_7D92, display_name: "Enus Cognoscenti", brand: "Enus", class: VehicleClass::Sedan, price: 135_000, seats: 4, top_speed_mph: 154 },
     ModelOffer { model_name: "stanierg2", model_hash: 0xBF0A_70C5_2349_C98F, display_name: "Vapid Stanier G2", brand: "Vapid", class: VehicleClass::Sedan, price: 28_000, seats: 4, top_speed_mph: 132 },
     ModelOffer { model_name: "fortune", model_hash: 0x14B8_68D4_1CBF_2B96, display_name: "Rugger Fortune", brand: "Rugger", class: VehicleClass::Sedan, price: 32_000, seats: 4, top_speed_mph: 130 },
     ModelOffer { model_name: "cretacean", model_hash: 0xEB82_3EA1_DAEE_0460, display_name: "Rugger Cretacean", brand: "Rugger", class: VehicleClass::Sedan, price: 36_000, seats: 4, top_speed_mph: 134 },

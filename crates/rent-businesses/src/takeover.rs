@@ -1,7 +1,10 @@
 //! Gang takeover state machine (5% daily chance, max 1 active, businesses only)
 //! with an inspectable hideout police-exclusion tag for the standalone police mod.
 
+use std::time::Duration;
+
 use crate::catalog::{Catalog, Point, PropertyId};
+use crate::settings::RaidSettings;
 
 /// Daily probability of a gang takeover when no takeover is active (5%).
 pub const DAILY_TAKEOVER_CHANCE: f64 = 0.05;
@@ -35,7 +38,7 @@ pub struct PoliceExclusionTag {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TakeoverPhase {
-    /// Two armed gang guards hold the business (normal police applies here).
+    /// Armed gang guards hold the business (normal police applies here).
     PropertyGuarded { guards_remaining: u8 },
     /// Guards defeated; player must loot a guard body to locate the gang hideout.
     AwaitingBodyLoot,
@@ -50,6 +53,7 @@ pub struct ActiveTakeover {
     pub hideout: GangHideout,
     pub phase: TakeoverPhase,
     pub started_day: u32,
+    pub response_window: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +79,7 @@ pub enum TakeoverAction {
 /// Manages at most one active gang takeover per story save.
 #[derive(Debug, Clone, Default)]
 pub struct TakeoverManager {
+    settings: RaidSettings,
     next_id: u64,
     active: Option<ActiveTakeover>,
     suspended_for_mission: bool,
@@ -83,10 +88,16 @@ pub struct TakeoverManager {
 impl TakeoverManager {
     pub const fn new() -> Self {
         Self {
+            settings: RaidSettings::DEFAULT,
             next_id: 1,
             active: None,
             suspended_for_mission: false,
         }
+    }
+
+    /// Applies settings to future raids. Each active raid keeps the values it started with.
+    pub fn set_settings(&mut self, settings: RaidSettings) {
+        self.settings = settings;
     }
 
     pub fn active(&self) -> Option<&ActiveTakeover> {
@@ -127,6 +138,8 @@ impl TakeoverManager {
         if self.active.is_some() || roll_unit >= DAILY_TAKEOVER_CHANCE {
             return None;
         }
+        let response_window = self.settings.timer.response_window()?;
+        let guard_count = self.settings.difficulty.raiders();
         let eligible: Vec<PropertyId> = owned_ids
             .iter()
             .copied()
@@ -143,8 +156,9 @@ impl TakeoverManager {
             id,
             property_id,
             hideout,
-            phase: TakeoverPhase::PropertyGuarded { guards_remaining: 2 },
+            phase: TakeoverPhase::PropertyGuarded { guards_remaining: guard_count },
             started_day: game_day,
+            response_window,
         };
         self.active = Some(takeover.clone());
         self.suspended_for_mission = false;
@@ -152,7 +166,7 @@ impl TakeoverManager {
             takeover,
             vec![TakeoverAction::SpawnPropertyGuards {
                 property_id,
-                count: 2,
+                count: guard_count,
             }],
         ))
     }

@@ -1,11 +1,11 @@
-//! Three-page Properties phone app (`Mine`, `Here`, `ForSale`) with two-step buy/sell
-//! confirmation and namespaced input ownership.
+//! BuckMe Foreclosures phone app with buy/sell confirmation and raid settings.
 
 use larp_native::input::{InputArbiter, InputSnapshot, KeyCode};
 use larp_native::ui::{ModNamespace, UiFrame, UiItem, UiPanel};
 
-use crate::catalog::{Catalog, Point, PropertyId};
+use crate::catalog::{Catalog, Point, PropertyEntry, PropertyId};
 use crate::ledger::Ledger;
+use crate::settings::AppSettings;
 
 /// Maximum distance (m) to stand at a property to buy it on the `Here` page.
 pub const HERE_RADIUS_M: f32 = 25.0;
@@ -14,34 +14,44 @@ pub const HERE_RADIUS_M: f32 = 25.0;
 pub const FOR_SALE_LIMIT: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
 pub enum PhonePage {
     Mine,
     Here,
     ForSale,
+    Settings,
 }
 
 impl PhonePage {
+    pub const ALL: [Self; 4] = [Self::Mine, Self::Here, Self::ForSale, Self::Settings];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
     pub const fn next(self) -> Self {
-        match self {
-            Self::Mine => Self::Here,
-            Self::Here => Self::ForSale,
-            Self::ForSale => Self::Mine,
-        }
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
     }
 
     pub const fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub const fn caption(self) -> &'static str {
         match self {
-            Self::Mine => Self::ForSale,
-            Self::Here => Self::Mine,
-            Self::ForSale => Self::Here,
+            Self::Mine => "Mine",
+            Self::Here => "Nearby",
+            Self::ForSale => "For Sale",
+            Self::Settings => "Settings",
         }
     }
 
     pub const fn title(self) -> &'static str {
         match self {
             Self::Mine => "Properties — Mine",
-            Self::Here => "Properties — Here",
+            Self::Here => "Properties — For Sale Nearby",
             Self::ForSale => "Properties — For Sale (40 Nearest)",
+            Self::Settings => "Settings",
         }
     }
 }
@@ -52,6 +62,7 @@ pub enum PhoneAction {
     BuyConfirmed(PropertyId),
     SellConfirmed(PropertyId),
     SetWaypoint { property_id: PropertyId, target: Point },
+    SettingsChanged { previous: AppSettings },
     Closed,
 }
 
@@ -61,6 +72,7 @@ pub struct PhoneApp {
     pub page: PhonePage,
     pub selected: usize,
     pending_confirm: Option<PropertyId>,
+    pub settings: AppSettings,
 }
 
 impl Default for PhoneApp {
@@ -76,6 +88,7 @@ impl PhoneApp {
             page: PhonePage::Mine,
             selected: 0,
             pending_confirm: None,
+            settings: AppSettings::DEFAULT,
         }
     }
 
@@ -87,6 +100,31 @@ impl PhoneApp {
         } else {
             false
         }
+    }
+
+    /// Opens the nearby listings with the venue from the arrival notice already selected.
+    pub fn open_nearby(
+        &mut self,
+        arbiter: &mut InputArbiter,
+        catalog: &Catalog,
+        ledger: &Ledger,
+        player_pos: Point,
+        id: PropertyId,
+    ) -> bool {
+        if ledger.is_owned(id) {
+            return false;
+        }
+        let Some(selected) = catalog.near(player_pos, HERE_RADIUS_M)
+            .into_iter().position(|nearby| nearby == id)
+        else {
+            return false;
+        };
+        if !self.open(arbiter) {
+            return false;
+        }
+        self.page = PhonePage::Here;
+        self.selected = selected;
+        true
     }
 
     pub fn close(&mut self, arbiter: &mut InputArbiter) {
@@ -135,7 +173,7 @@ impl PhoneApp {
             self.pending_confirm = None;
         }
 
-        let (items, ids) = self.build_items(catalog, ledger, player_pos, past_due_property);
+        let (mut items, ids) = self.build_items(catalog, ledger, player_pos, past_due_property);
 
         if !items.is_empty() {
             if input.consume_pressed(ModNamespace::RentBusinesses, KeyCode::Down)
@@ -158,7 +196,19 @@ impl PhoneApp {
             || input.consume_pressed(ModNamespace::RentBusinesses, KeyCode::Space)
             || input.consume_pressed(ModNamespace::RentBusinesses, KeyCode::PadConfirmA);
 
-        if confirm {
+        if confirm && self.page == PhonePage::Settings {
+            let previous = self.settings;
+            match self.selected {
+                0 => self.settings.raids.timer = self.settings.raids.timer.next(),
+                1 => self.settings.raids.difficulty = self.settings.raids.difficulty.next(),
+                2 => self.settings.rent_modifier = self.settings.rent_modifier.next(),
+                _ => {}
+            }
+            if self.settings != previous {
+                action = PhoneAction::SettingsChanged { previous };
+                items = self.settings_items();
+            }
+        } else if confirm {
             if let Some(&prop_id) = ids.get(self.selected) {
                 match self.page {
                     PhonePage::Here => {
@@ -187,11 +237,23 @@ impl PhoneApp {
                             };
                         }
                     }
+                    PhonePage::Settings => {}
                 }
             }
         }
 
-        let footer = if self.pending_confirm.is_some() {
+        if let (PhonePage::Here, Some(pending), Some(&selected)) =
+            (self.page, self.pending_confirm, ids.get(self.selected))
+        {
+            if pending == selected {
+                let item = &mut items[self.selected];
+                item.detail = item.detail.replace(" | Buy", " | Confirm");
+            }
+        }
+
+        let footer = if self.page == PhonePage::Settings {
+            "Select to change the highlighted setting".to_string()
+        } else if self.pending_confirm.is_some() {
             "Press Enter / A again to confirm | Back to cancel".to_string()
         } else {
             "Left/Right: Page | Up/Down: Select | Enter: Action | Back: Close".to_string()
@@ -207,6 +269,41 @@ impl PhoneApp {
             footer_hint: footer,
         });
         (frame, action)
+    }
+
+    fn sale_quote(&self, listing: &PropertyEntry) -> String {
+        let daily = self.settings.rent_modifier.apply(listing.daily_rent);
+        if daily == 0 {
+            return format!("${} · $0/day", listing.price);
+        }
+        let payback = listing.price.div_ceil(daily);
+        format!("${} · ${daily}/day · {payback}d payback", listing.price)
+    }
+
+    fn settings_items(&self) -> Vec<UiItem> {
+        let timer_label = self.settings.raids.timer.minutes()
+            .map_or_else(|| "Off".to_string(), |minutes| format!("{minutes} min"));
+        let difficulty = self.settings.raids.difficulty;
+        vec![
+            UiItem {
+                id: "raid_timer".into(),
+                label: "Raid timer".into(),
+                detail: format!("Time to defend | {timer_label}"),
+                enabled: true,
+            },
+            UiItem {
+                id: "raid_difficulty".into(),
+                label: "Difficulty".into(),
+                detail: format!("{} raiders | {}", difficulty.raiders(), difficulty.label()),
+                enabled: true,
+            },
+            UiItem {
+                id: "rent_modifier".into(),
+                label: "Rent Modifier".into(),
+                detail: format!("Daily rent | {}", self.settings.rent_modifier.label()),
+                enabled: true,
+            },
+        ]
     }
 
     fn build_items(
@@ -232,8 +329,8 @@ impl PhoneApp {
                             label: format!("{} [{}]", entry.name, status),
                             detail: format!(
                                 "{} | Rent ${}/day | Collected ${} | Sell ${}",
-                                entry.address,
-                                entry.daily_rent,
+                                entry.location_label(),
+                                self.settings.rent_modifier.apply(entry.daily_rent),
                                 owned.total_rent_collected,
                                 owned.purchase_price / 2
                             ),
@@ -246,19 +343,13 @@ impl PhoneApp {
             PhonePage::Here => {
                 for prop_id in catalog.near(player_pos, HERE_RADIUS_M) {
                     if let Some(entry) = catalog.get(prop_id) {
-                        let owned_tag = if ledger.is_owned(prop_id) {
-                            "Owned"
-                        } else {
-                            "For Sale"
-                        };
+                        let owned = ledger.is_owned(prop_id);
+                        let action = if owned { "Owned" } else { "Buy" };
                         items.push(UiItem {
                             id: format!("here_{}", prop_id.0),
-                            label: format!("{} ({})", entry.name, owned_tag),
-                            detail: format!(
-                                "{} | ${} | ${}/day (25d payback)",
-                                entry.address, entry.price, entry.daily_rent
-                            ),
-                            enabled: !ledger.is_owned(prop_id),
+                            label: entry.name.clone(),
+                            detail: format!("{} | {action}", self.sale_quote(entry)),
+                            enabled: !owned,
                         });
                         ids.push(prop_id);
                     }
@@ -271,16 +362,14 @@ impl PhoneApp {
                         items.push(UiItem {
                             id: format!("sale_{}", prop_id.0),
                             label: format!("{} ({:.0} m)", entry.name, dist),
-                            detail: format!(
-                                "{} | {} | ${} | ${}/day",
-                                entry.neighborhood, entry.address, entry.price, entry.daily_rent
-                            ),
+                            detail: format!("{} | Route", self.sale_quote(entry)),
                             enabled: true,
                         });
                         ids.push(prop_id);
                     }
                 }
             }
+            PhonePage::Settings => items = self.settings_items(),
         }
         (items, ids)
     }

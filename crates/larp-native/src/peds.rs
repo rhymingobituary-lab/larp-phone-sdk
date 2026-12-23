@@ -3,31 +3,33 @@
 use crate::native::{hashes, EntityHandle, NativeRegistry, NativeValue};
 use crate::tick::GameContext;
 
-/// Layout of the script array `GET_PED_NEARBY_PEDS` returns: a count, the element size, then
-/// 16-byte handles. Documented by VISE (MIT) in `docs/re-deep/entity-lifecycle-1.0.2.1.md`.
+/// Layout of the script array of entities that natives such as `GET_PED_NEARBY_PEDS` return: a
+/// count, the element size, then 16-byte handles. Documented by VISE (MIT) in
+/// `docs/re-deep/entity-lifecycle-1.0.2.1.md`.
 const COUNT_AT: usize = 0x08;
 const ELEMENT_SIZE_AT: usize = 0x10;
 const HANDLES_AT: usize = 0x28;
 const HANDLE_LEN: usize = 16;
-const CAPACITY: usize = 32;
-const ARRAY_LEN: usize = HANDLES_AT + CAPACITY * HANDLE_LEN;
+/// More than the game lists; anything above is not such an array.
+const MOST: usize = 256;
 
-/// Reads the handles out of a script array, or none if it does not look like one.
-fn parse_ped_array(raw: &[u8; ARRAY_LEN]) -> Vec<EntityHandle> {
-    let u32_at = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap_or_default());
-    let u64_at = |at: usize| u64::from_le_bytes(raw[at..at + 8].try_into().unwrap_or_default());
-    let count = u32_at(COUNT_AT) as usize;
-    if count > CAPACITY || u32_at(ELEMENT_SIZE_AT) as usize != HANDLE_LEN {
-        return Vec::new();
-    }
-    (0..count)
-        .map(|i| HANDLES_AT + i * HANDLE_LEN)
-        .map(|at| EntityHandle([u64_at(at), u64_at(at + 8)]))
+/// How many handles follow a script array's header, or `None` if it does not look like one.
+fn handle_count(header: &[u8]) -> Option<usize> {
+    let u32_at = |at: usize| Some(u32::from_le_bytes(header.get(at..at + 4)?.try_into().ok()?) as usize);
+    (u32_at(ELEMENT_SIZE_AT)? == HANDLE_LEN).then_some(u32_at(COUNT_AT)?).filter(|&count| count <= MOST)
+}
+
+fn parse_handles(raw: &[u8]) -> Vec<EntityHandle> {
+    let u64_of = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or_default());
+    raw.as_chunks::<HANDLE_LEN>()
+        .0
+        .iter()
+        .map(|b| EntityHandle([u64_of(&b[..8]), u64_of(&b[8..])]))
         .filter(|handle| handle.is_valid())
         .collect()
 }
 
-/// Up to 32 pedestrians the game lists as near `ped`.
+/// The pedestrians the game lists as near `ped`.
 pub fn nearby_peds(ctx: GameContext, registry: &NativeRegistry, ped: EntityHandle) -> Vec<EntityHandle> {
     let mut array: usize = 0;
     let called = ctx.call(
@@ -41,21 +43,38 @@ pub fn nearby_peds(ctx: GameContext, registry: &NativeRegistry, ped: EntityHandl
     );
     // SAFETY: the native wrote `array` through the pointer above.
     let array = unsafe { std::ptr::read_volatile(&raw const array) };
-    if called.is_err() || array == 0 {
+    if called.is_err() {
         return Vec::new();
     }
-    read_array(array).map(|raw| parse_ped_array(&raw)).unwrap_or_default()
+    handles_in(array).unwrap_or_default()
+}
+
+/// The entities in the script array at `array`, or `None` if there is none to read. The game
+/// reclaims such an array when the script next waits, so this must follow the native that made it.
+pub(crate) fn handles_in(array: usize) -> Option<Vec<EntityHandle>> {
+    if array == 0 {
+        return None;
+    }
+    let count = handle_count(&read_bytes(array, HANDLES_AT)?)?;
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    Some(parse_handles(&read_bytes(array + HANDLES_AT, count * HANDLE_LEN)?))
 }
 
 #[cfg(windows)]
-fn read_array(at: usize) -> Option<[u8; ARRAY_LEN]> {
-    let readable: usize = crate::hook::win32::readable_regions(at, ARRAY_LEN).iter().map(|r| r.1).sum();
-    // SAFETY: the whole range was just found to be readable, and a byte array needs no alignment.
-    (readable == ARRAY_LEN).then(|| unsafe { std::ptr::read_volatile(at as *const [u8; ARRAY_LEN]) })
+fn read_bytes(at: usize, len: usize) -> Option<Vec<u8>> {
+    let readable: usize = crate::hook::win32::readable_regions(at, len).iter().map(|r| r.1).sum();
+    let mut bytes = vec![0u8; len];
+    (readable == len).then(|| {
+        // SAFETY: the whole range was just found to be readable, and `bytes` is as long.
+        unsafe { std::ptr::copy_nonoverlapping(at as *const u8, bytes.as_mut_ptr(), len) };
+        bytes
+    })
 }
 
 #[cfg(not(windows))]
-fn read_array(_at: usize) -> Option<[u8; ARRAY_LEN]> {
+fn read_bytes(_at: usize, _len: usize) -> Option<Vec<u8>> {
     None
 }
 
@@ -63,25 +82,28 @@ fn read_array(_at: usize) -> Option<[u8; ARRAY_LEN]> {
 mod tests {
     use super::*;
 
-    fn array(count: u32, element_size: u32) -> [u8; ARRAY_LEN] {
-        let mut raw = [0u8; ARRAY_LEN];
+    fn header(count: u32, element_size: u32) -> [u8; HANDLES_AT] {
+        let mut raw = [0u8; HANDLES_AT];
         raw[0x08..0x0C].copy_from_slice(&count.to_le_bytes());
         raw[0x10..0x14].copy_from_slice(&element_size.to_le_bytes());
-        raw[0x28] = 7;
-        raw[0x30] = 9;
-        raw[0x48] = 5; // third handle; the second is empty
         raw
     }
 
     #[test]
-    fn handles_are_read_up_to_the_count_and_empty_ones_skipped() {
-        assert_eq!(parse_ped_array(&array(1, 16)), [EntityHandle([7, 9])]);
-        assert_eq!(parse_ped_array(&array(3, 16)), [EntityHandle([7, 9]), EntityHandle([5, 0])]);
+    fn handles_are_read_and_empty_ones_skipped() {
+        let mut raw = [0u8; 48];
+        raw[0] = 7;
+        raw[8] = 9;
+        raw[32] = 5; // third handle; the second is empty
+        assert_eq!(parse_handles(&raw), [EntityHandle([7, 9]), EntityHandle([5, 0])]);
     }
 
     #[test]
-    fn anything_else_is_not_read_as_handles() {
-        assert!(parse_ped_array(&array(33, 16)).is_empty());
-        assert!(parse_ped_array(&array(2, 8)).is_empty());
+    fn a_long_list_is_read_and_anything_else_is_not_taken_for_one() {
+        assert_eq!(handle_count(&header(0, 16)), Some(0));
+        assert_eq!(handle_count(&header(33, 16)), Some(33));
+        assert_eq!(handle_count(&header(257, 16)), None);
+        assert_eq!(handle_count(&header(2, 8)), None);
+        assert_eq!(handle_count(&[0; 4]), None);
     }
 }

@@ -10,11 +10,16 @@ pub struct TaxiOrder {
 }
 
 pub const TAXI_ORDERS: &[TaxiOrder] = &[
+    TaxiOrder {
+        pickup: Point::new(-5248.1, 3513.3, 65.2),
+        dropoff: Point::new(-6378.7, 3579.2, 7.6),
+        label: "Taco Bomb -> Delights Cabaret",
+    },
     // Port Gellhorn fares (real 1.0.2.1 POIs)
     TaxiOrder {
         pickup: Point::new(-6378.7, 3579.2, 7.6),
-        dropoff: Point::new(-6373.2, 3845.0, 18.4),
-        label: "Delights Cabaret -> Avery Pawn",
+        dropoff: Point::new(-6407.6, 2615.1, 17.1),
+        label: "Delights Cabaret -> Whisler Motorsport",
     },
     TaxiOrder {
         pickup: Point::new(-6366.4, 2774.5, 11.4),

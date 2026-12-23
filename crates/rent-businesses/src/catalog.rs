@@ -1,5 +1,4 @@
-//! 520-property Leonida commercial and residential catalog with neighborhood price bands
-//! and explicit bank exclusion.
+//! Leonida property listings imported from Rent Mod, with separate lookup for old purchases.
 
 use std::collections::{HashMap, HashSet};
 
@@ -45,6 +44,22 @@ pub enum PropertyKind {
 }
 
 impl PropertyKind {
+    fn from_rent_mod(kind: &str) -> Self {
+        match kind {
+            "Restaurant" | "Takeout" => Self::Restaurant,
+            "Bar" => Self::Bar,
+            "Gas Station" => Self::GasStation,
+            "Pawn Shop" => Self::PawnShop,
+            "Club" => Self::Club,
+            "Pay 'n' Spray" => Self::AutoWorkshop,
+            "Motel" => Self::Motel,
+            "House" | "Apartments" => Self::House,
+            "Bank" => Self::Bank,
+            kind if kind.ends_with("Mod Shop") => Self::AutoWorkshop,
+            _ => Self::RetailShop,
+        }
+    }
+
     /// Returns `true` iff this property kind may be purchased in the Rent mod.
     pub const fn is_purchasable(self) -> bool {
         !matches!(self, Self::Bank)
@@ -124,6 +139,23 @@ pub struct PropertyEntry {
     pub address: String,
 }
 
+impl PropertyEntry {
+    pub fn location_label(&self) -> &str {
+        if self.address.is_empty() {
+            self.neighborhood
+        } else {
+            &self.address
+        }
+    }
+}
+
+// Match upstream's v1.0 ID convention, which reserves IDs 1..=520 for our original grid.
+// Rent Mod appends rows to keep its IDs stable. Keep the input in upstream order.
+const RENT_MOD_ID_BASE: u32 = 10_000;
+const DAILY_RENT_DIVISOR: u64 = 10;
+type Listing = (&'static str, &'static str, &'static str, f32, f32, f32, u64, u64);
+const RENT_MOD_LISTINGS: &[Listing] = include!(concat!(env!("OUT_DIR"), "/rent_catalog.rs"));
+
 struct DistrictSpec {
     name: &'static str,
     tier: PriceTier,
@@ -169,19 +201,50 @@ const BUSINESS_CYCLE: &[PropertyKind] = &[
 pub struct Catalog {
     entries: Vec<PropertyEntry>,
     index: HashMap<PropertyId, usize>,
+    legacy_owned: HashMap<PropertyId, PropertyEntry>,
 }
 
 impl Catalog {
-    /// Generates the deterministic 520-property Leonida catalog (all non-bank POIs).
+    /// Loads the upstream listings supplied at build time.
     pub fn default_leonida() -> Self {
-        let mut entries = Vec::with_capacity(520);
-        let mut index = HashMap::with_capacity(520);
+        let entries = RENT_MOD_LISTINGS
+            .iter()
+            .enumerate()
+            .map(|(index, &(name, kind, area, x, y, z, price, daily_rent))| PropertyEntry {
+                id: PropertyId(RENT_MOD_ID_BASE + index as u32 + 1),
+                name: name.to_owned(),
+                neighborhood: area,
+                tier: match area {
+                    "Downtown" | "Ocean Beach" | "Washington Beach" => PriceTier::Prime,
+                    "Vice Beach" | "Little Cuba" | "Starfish Island" | "Wynwood" => PriceTier::City,
+                    "Key Lento" | "Port Gellhorn" | "Gellhorn" | "Ambrosia" => PriceTier::Town,
+                    _ => PriceTier::Countryside,
+                },
+                kind: PropertyKind::from_rent_mod(kind),
+                position: Point::new(x, y, z),
+                price,
+                daily_rent: daily_rent / DAILY_RENT_DIVISOR,
+                // The SHOPS table has a neighborhood and a map pin, not a street address.
+                address: String::new(),
+            })
+            .collect();
+        Self::filter_eligible(entries)
+    }
+
+    /// Restore just the old listings present in the ledger. They can still pay rent and be sold.
+    pub fn restore_legacy_owned(&mut self, owned: &HashSet<PropertyId>) {
+        self.legacy_owned.clear();
         let mut next_id = 1u32;
 
         for district in DISTRICTS {
             for i in 0..district.count {
                 let kind = BUSINESS_CYCLE[(i as usize) % BUSINESS_CYCLE.len()];
                 if !kind.is_purchasable() {
+                    continue;
+                }
+                let id = PropertyId(next_id);
+                next_id += 1;
+                if !owned.contains(&id) {
                     continue;
                 }
                 let col = (i % 8) as f32;
@@ -194,11 +257,7 @@ impl Catalog {
                 let raw_price = kind.base_price() * district.tier.multiplier_pct() / 100;
                 // Round to nearest $500 for clean display.
                 let price = ((raw_price + 250) / 500) * 500;
-                // ~25 game days payback period.
-                let daily_rent = (price / 25).max(100);
-                let id = PropertyId(next_id);
-                next_id += 1;
-
+                let daily_rent = (price / 25).max(100) / DAILY_RENT_DIVISOR;
                 let entry = PropertyEntry {
                     id,
                     name: format!("{} {} #{}", district.prefix, kind.label(), i + 1),
@@ -210,12 +269,9 @@ impl Catalog {
                     daily_rent,
                     address: Address::for_point(pos),
                 };
-                index.insert(id, entries.len());
-                entries.push(entry);
+                self.legacy_owned.insert(id, entry);
             }
         }
-
-        Self { entries, index }
     }
 
     /// Excludes any bank entries if constructed from an external POI list.
@@ -229,7 +285,7 @@ impl Catalog {
             index.insert(e.id, entries.len());
             entries.push(e);
         }
-        Self { entries, index }
+        Self { entries, index, legacy_owned: HashMap::new() }
     }
 
     pub fn len(&self) -> usize {
@@ -241,6 +297,10 @@ impl Catalog {
     }
 
     pub fn get(&self, id: PropertyId) -> Option<&PropertyEntry> {
+        self.get_listing(id).or_else(|| self.legacy_owned.get(&id))
+    }
+
+    pub(crate) fn get_listing(&self, id: PropertyId) -> Option<&PropertyEntry> {
         self.index.get(&id).map(|&idx| &self.entries[idx])
     }
 

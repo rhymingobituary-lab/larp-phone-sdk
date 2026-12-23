@@ -15,18 +15,27 @@ pub mod hud;
 pub mod image;
 pub mod input;
 pub mod log;
+pub mod luser_ui;
 pub mod money;
 pub mod native;
 pub mod native_phone;
 pub mod notify;
+pub mod parking;
+pub mod ped;
 pub mod peds;
 pub mod phone_ui;
+pub mod plate;
+pub mod prop;
+pub mod spaces;
 pub mod save;
+pub mod script_type;
 pub mod spawn;
 pub mod staging;
 pub mod story;
 pub mod tick;
 pub mod ui;
+pub mod vehicles;
+pub mod waypoint;
 pub mod xgamesave_hook;
 
 /// Pinned GTA VI 1.0.2.1 (`game_scarlett_master.exe`) build profile and verified signatures.

@@ -28,6 +28,15 @@ fn catalog_validates_unique_stands_and_filters_by_brand_and_class() {
 }
 
 #[test]
+fn cars_this_game_version_does_not_contain_are_not_for_sale() {
+    // Named in the game's code, but their models never load (tornado4 failed three times in game).
+    let missing = [0x3643_ADDE_93BE_E9D4, 0xEFB6_6E4C_27A5_07ED, 0x0088_A113_3A09_3AAD, 0x76E8_A9BA_E0C0_7D92];
+    for hash in missing {
+        assert!(VERIFIED_VEHICLES.iter().all(|v| v.model_hash != hash), "{hash:#x} is for sale");
+    }
+}
+
+#[test]
 fn stand_scan_picks_intended_display_car_and_ignores_moving_traffic() {
     let cat = DealerCatalog::default_leonida();
     let dealer = *cat.dealer(DealerId(1)).unwrap();

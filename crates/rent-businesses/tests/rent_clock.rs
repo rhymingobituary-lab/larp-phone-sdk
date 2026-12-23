@@ -5,9 +5,11 @@ use larp_rent_businesses::catalog::{Catalog, PropertyId};
 use larp_rent_businesses::ledger::Ledger;
 use larp_rent_businesses::rent_clock::RentClock;
 
+mod common;
+
 #[test]
 fn daily_rent_pays_once_per_day_handles_backwards_clock_and_skips_suspended_business() {
-    let cat = Catalog::default_leonida();
+    let cat = common::test_catalog(2);
     let p1 = PropertyId(1);
     let p2 = PropertyId(2);
     let save = SaveIdentity { slot: 1, generation: 1 };
@@ -46,7 +48,7 @@ fn ledger_with_one_property(cat: &Catalog) -> Ledger {
 
 #[test]
 fn loading_an_earlier_save_pays_nothing_at_once_but_rent_resumes_the_next_day() {
-    let cat = Catalog::default_leonida();
+    let cat = common::test_catalog(1);
     let mut ledger = ledger_with_one_property(&cat);
     RentClock::advance(20, &cat, &mut ledger, None);
     assert_eq!(RentClock::advance(21, &cat, &mut ledger, None).len(), 1);

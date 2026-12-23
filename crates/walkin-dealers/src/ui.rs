@@ -95,23 +95,23 @@ impl UiState {
     }
 
     pub fn delivery_toast_for_mode(
-        display_name: &str,
+        _display_name: &str,
         dealer_name: &str,
         mode: DeliveryMode,
         lang: Language,
     ) -> String {
         match (mode, lang) {
             (DeliveryMode::DeliverLocally, Language::En) => {
-                format!("{display_name} delivered nearby & saved to My Cars - tracked on map.")
+                "On its way. Saved to My Cars".to_string()
             }
             (DeliveryMode::DeliverLocally, Language::De) => {
-                format!("{display_name} in der Naehe geliefert & in Meine Autos gespeichert.")
+                "Unterwegs. In Meine Autos gespeichert".to_string()
             }
             (DeliveryMode::ShowroomPickup, Language::En) => {
-                format!("{display_name} ready at {dealer_name} (-$1k) & saved to My Cars.")
+                format!("Collect at {dealer_name}. In My Cars")
             }
             (DeliveryMode::ShowroomPickup, Language::De) => {
-                format!("{display_name} bei {dealer_name} (-$1k) bereit & in Meine Autos.")
+                format!("Abholen: {dealer_name}. Meine Autos")
             }
         }
     }
@@ -122,22 +122,22 @@ impl UiState {
                 format!("Insufficient BuckMe balance (need ${required}).")
             }
             (BuyError::InsufficientFunds { required, .. }, Language::De) => {
-                format!("Nicht genug Guthaben auf BuckMe (${required} benoetigt).")
+                format!("Zu wenig Geld (${required} noetig).")
             }
             (BuyError::DeliveryOccupied, Language::En) => {
-                "Delivery bay is occupied. Clear the space and retry.".to_string()
+                "Bay occupied. Clear it and retry.".to_string()
             }
             (BuyError::DeliveryOccupied, Language::De) => {
-                "Lieferplatz ist belegt. Bitte freimachen und erneut versuchen.".to_string()
+                "Lieferplatz belegt. Bitte freimachen.".to_string()
             }
             (BuyError::MissionActive, Language::En) => {
-                "Dealership purchases are disabled during missions.".to_string()
+                "No car buying during missions.".to_string()
             }
             (BuyError::MissionActive, Language::De) => {
-                "Autokaeufe sind waehrend Missionen deaktiviert.".to_string()
+                "Kein Autokauf in Missionen.".to_string()
             }
             (_, Language::En) => "Purchase could not be completed safely.".to_string(),
-            (_, Language::De) => "Kauf konnte nicht sicher abgeschlossen werden.".to_string(),
+            (_, Language::De) => "Kauf nicht sicher abgeschlossen.".to_string(),
         }
     }
 }

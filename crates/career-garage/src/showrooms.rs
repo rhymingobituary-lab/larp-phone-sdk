@@ -93,7 +93,6 @@ pub const CAR_POOL: &[VehicleOffer] = &[
     VehicleOffer { model_name: "contender", model_hash: 0xDEAC_7974_8CD8_CB2C, display_name: "Karin Contender", domain: VehicleDomain::Car, price: 62_000 },
     VehicleOffer { model_name: "kamacho", model_hash: 0x42DC_813E_B4C3_3611, display_name: "Canis Kamacho", domain: VehicleDomain::Car, price: 76_000 },
     VehicleOffer { model_name: "riata", model_hash: 0x1798_B68C_10F9_C5D6, display_name: "Vapid Riata", domain: VehicleDomain::Car, price: 66_000 },
-    VehicleOffer { model_name: "cognoscenti", model_hash: 0x76E8_A9BA_E0C0_7D92, display_name: "Enus Cognoscenti", domain: VehicleDomain::Car, price: 135_000 },
     VehicleOffer { model_name: "sandking_4dr", model_hash: 0x5414_B212_485D_F7C9, display_name: "Vapid Sandking XL", domain: VehicleDomain::Car, price: 54_000 },
     VehicleOffer { model_name: "akane", model_hash: 0x81C1_7FD1_616D_25F4, display_name: "Declasse Akane", domain: VehicleDomain::Car, price: 89_000 },
 ];

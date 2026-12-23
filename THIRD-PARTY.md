@@ -5,7 +5,7 @@ This repository (`larp-phone-sdk` / `larp-sandbox-mods`) is authored with zero e
 ## 1. VISE — `letilav0` (MIT License)
 
 - Repository: https://github.com/letilav0/VISE (reviewed at commit `5f08670876891d680828b344b8e0f765ee5199f9`)
-- Credited for: GTA VI 1.0.2.1 RVA verification tables, `scrThread_interp` entry invariants, 32-byte aligned `Gta6NativeCallCtx` layout, BuckMe bank pipeline research, `XGameSave` provider/interface GUID details, `TxdStore` picture override mechanics, and `UiHomeScreenApp` (`home + 0x28` / `0x40` / `0x50` / `0x90`) research, and locating the mission flag through its setter.
+- Credited for: object creation (script task type lookup and task pinning), number plates (the functions behind them), factory vehicle versions, GTA VI 1.0.2.1 RVA verification tables, `scrThread_interp` entry invariants, 32-byte aligned `Gta6NativeCallCtx` layout, BuckMe bank pipeline research, `XGameSave` provider/interface GUID details, `TxdStore` picture override mechanics, and `UiHomeScreenApp` (`home + 0x28` / `0x40` / `0x50` / `0x90`) research, and locating the mission flag through its setter.
 
 ```text
 MIT License
@@ -47,5 +47,16 @@ The four showcase 3D smartphone apps were independently authored in Rust from pu
 
 - **Dispatch Life** by **HUKZSH** — https://github.com/HUKZSH/Dispatch-Life (inspiration for `WageSlave` / `larp_career_garage.dll`)
 - **Rent Mod** by **extralifemike** — https://github.com/extralifemike/gta6-rent-mod (inspiration for `BuckMe Foreclosures` / `larp_rent_businesses.dll`)
-- **Homestead** by **svnvs / seven** — https://git.gtahub.st/seven/homestead (inspiration for `Sinkhole Realty` / `larp_homes.dll`)
+- **Homestead** by **svnvs / seven** — https://git.gtahub.st/seven/homestead (`larp_homes.dll` opens its menu using the default keyboard shortcut; install Homestead separately).
 - **ViceDealerships** — https://gta6-mods.fr/en/vicedealerships-buy-cars-at-dealerships-in-world-story-save/ (inspiration for `Leonida Super Autos` / `larp_walkin_dealers.dll`)
+
+### Rent Mod catalog
+
+To build the business DLL with listings for local use, set `LARP_RENT_CATALOG_SOURCE` to the absolute path to `scripts/rent_mod.luau` from extralifemike's [Rent Mod v1.0](https://github.com/extralifemike/gta6-rent-mod/tree/v1.0). The build reads only the `SHOPS` table. Keep the table's order because saved ownership uses its row IDs. Builds without the input leave the business DLL inactive.
+
+The imported table supplies map pins and purchase prices. BuckMe Foreclosures pays one tenth of the catalog's daily rent, rounded down to whole dollars. The phone app, purchases and rent still run in Rust. No Rent Mod data is tracked in this tree. Confirm permission before distributing a DLL that embeds its catalog.
+
+### Names and lists of game data
+
+- The names and coordinates of places (`career-garage/src/places.rs`, `venues.rs`, `jobs/`) and the names of vehicles come from VISE's catalogues (MIT, see section 1), which credit [gta6-runtime-hashes](https://github.com/shyncf-source/gta6-runtime-hashes) for the places.
+- The Lüser wordmark (`larp-native/assets/luser_wordmark_256.bin`) is drawn with the [Ubuntu font](https://design.ubuntu.com/font) (Ubuntu Font Licence 1.0). The font itself is not included.

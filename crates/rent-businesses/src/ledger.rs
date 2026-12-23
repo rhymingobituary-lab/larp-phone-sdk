@@ -85,7 +85,7 @@ impl Ledger {
         if self.owned.contains_key(&id) {
             return Err(LedgerError::AlreadyOwned(id));
         }
-        let prop = catalog.get(id).ok_or(LedgerError::UnknownProperty(id))?;
+        let prop = catalog.get_listing(id).ok_or(LedgerError::UnknownProperty(id))?;
         let tx = journal
             .begin(
                 save_id,

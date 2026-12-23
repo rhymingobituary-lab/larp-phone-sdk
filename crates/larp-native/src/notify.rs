@@ -7,6 +7,27 @@
 use crate::hud::{RVA_OBJ_LOCK, RVA_OBJ_NATIVE_LOCK, RVA_OBJ_UNLOCK};
 use crate::image::GameImage;
 
+/// Approximate two-line mobile card layout for concise mod messages.
+pub fn fits_on_card(body: &str) -> bool {
+    const COLS: usize = 25;
+    let mut lines = 1;
+    let mut used = 0;
+    for word in body.split_whitespace() {
+        let width = word.chars().count();
+        if width > COLS {
+            return false;
+        }
+        let next = used + usize::from(used != 0) + width;
+        if next > COLS {
+            lines += 1;
+            used = width;
+        } else {
+            used = next;
+        }
+    }
+    lines <= 2
+}
+
 pub const RVA_HUD_MANAGER: u32 = 0x0139_0610;
 pub const RVA_HUD_POST: u32 = 0x01CA_1CD0;
 pub const RVA_HUD_ALLOC: u32 = 0x04F9_7130;
@@ -85,12 +106,12 @@ impl LiveNotifier {
 
         let clean_title: String = title
             .chars()
-            .filter(|&c| c.is_ascii() && (' '..='~').contains(&c))
+            .filter(|&c| can_show(c))
             .take(64)
             .collect();
         let clean_body: String = body
             .chars()
-            .filter(|&c| c.is_ascii() && (' '..='~').contains(&c))
+            .filter(|&c| can_show(c))
             .take(180)
             .collect();
         let (Ok(c_title), Ok(c_body)) = (CString::new(clean_title), CString::new(clean_body)) else {
@@ -165,7 +186,7 @@ impl LiveNotifier {
 
         let clean_line: String = line
             .chars()
-            .filter(|&c| c.is_ascii() && (' '..='~').contains(&c))
+            .filter(|&c| can_show(c))
             .take(180)
             .collect();
         let Ok(c_line) = CString::new(clean_line) else {
@@ -226,5 +247,21 @@ impl LiveNotifier {
     pub unsafe fn post_toast(&self, _line: &str, _seconds: f32) -> bool {
         let _ = self.base;
         false
+    }
+}
+
+/// Plain text and western accented letters.
+#[cfg(any(windows, test))]
+fn can_show(c: char) -> bool {
+    (' '..='~').contains(&c) || (c.is_alphabetic() && c <= 'ÿ')
+}
+
+#[cfg(test)]
+mod shown_text {
+    use super::can_show;
+
+    #[test]
+    fn the_apps_name_keeps_its_umlaut() {
+        assert_eq!("Lüser\n\u{1F600}: 5€".chars().filter(|&c| can_show(c)).collect::<String>(), "Lüser: 5");
     }
 }

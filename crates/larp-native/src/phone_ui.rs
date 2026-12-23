@@ -933,6 +933,9 @@ pub mod glass_renderer {
         font_row_title: Hfont,
         font_row_sub: Hfont,
         font_badge: Hfont,
+        font_wordmark: Hfont,
+        font_wordmark_bold: Hfont,
+        font_headline: Hfont,
         rgba_scratch: Vec<u8>,
     }
 
@@ -950,6 +953,9 @@ pub mod glass_renderer {
                     self.font_row_title,
                     self.font_row_sub,
                     self.font_badge,
+                    self.font_wordmark,
+                    self.font_wordmark_bold,
+                    self.font_headline,
                 ] {
                     if !f.is_null() {
                         let _ = DeleteObject(f);
@@ -1029,6 +1035,9 @@ pub mod glass_renderer {
                 font_row_title: mk_font(24, 600),
                 font_row_sub: mk_font(18, 400),
                 font_badge: mk_font(22, 700),
+                font_wordmark: mk_font(38, 300),
+                font_wordmark_bold: mk_font(38, 700),
+                font_headline: mk_font(42, 700),
                 rgba_scratch: vec![0u8; PHONE_W * PHONE_H * 4],
             })
         }
@@ -1489,6 +1498,103 @@ pub mod glass_renderer {
         }
     }
 
+    impl OffscreenSurface {
+        /// A screen of the Lüser app; its tab is `snap.active_tab`.
+        fn render_luser(&mut self, snap: &PhoneScreenSnapshot) -> &[u8] {
+            use crate::luser_ui::*;
+            let theme = theme(snap.active_tab);
+            let buf = unsafe { std::slice::from_raw_parts_mut(self.bits, PHONE_W * PHONE_H * 4) };
+            draw_chrome(buf, theme, snap.tabs.len(), snap.active_tab, snap.rows.len(), snap.selected_index);
+            let right = PHONE_W as i32 - EDGE;
+            let status = snap.banner.as_ref().map_or("", |(text, _)| text.as_str());
+            unsafe {
+                self.draw_luser_name(snap.active_tab, EDGE, HEADER_Y, theme.text);
+                let bank = format_money(snap.bank_balance);
+                self.draw_text(self.font_bank, &bank, right - 150, HEADER_Y, right, HEADER_Y + 52, theme.text, DT_RIGHT);
+                for (i, tab) in snap.tabs.iter().enumerate() {
+                    let x = EDGE + i as i32 * (TAB_W + TAB_GAP);
+                    let color = if i == snap.active_tab { theme.chosen_text } else { theme.text };
+                    self.draw_text(self.font_tab, tab, x, TAB_Y, x + TAB_W, TAB_Y + TAB_H, color, DT_CENTER);
+                }
+                self.draw_text(self.font_headline, theme.headline, EDGE, HEADLINE_Y, right, HEADLINE_Y + 58, theme.text, DT_LEFT);
+                self.draw_text(self.font_row_sub, status, EDGE, HEADLINE_Y + 62, right, HEADLINE_Y + 94, theme.faint, DT_LEFT);
+                for (i, row) in snap.rows.iter().enumerate() {
+                    let y = ROW_Y + i as i32 * (ROW_H + ROW_GAP);
+                    let chosen = i == snap.selected_index;
+                    let (text, faint) =
+                        if chosen { (theme.chosen_text, theme.chosen_faint) } else { (theme.text, theme.faint) };
+                    self.draw_text(self.font_row_title, &row.title, EDGE + 20, y + 14, right - 156, y + 50, text, DT_LEFT);
+                    self.draw_text(self.font_row_sub, &row.subtitle, EDGE + 20, y + 52, right - 156, y + 84, faint, DT_LEFT);
+                    self.draw_text(self.font_badge, &row.badge, right - 152, y + 12, right - 18, y + ROW_H - 12, text, DT_RIGHT);
+                }
+            }
+            self.bgra_dib_to_opaque_rgba()
+        }
+
+        unsafe fn text_width(&self, font: Hfont, text: &str) -> i32 {
+            const DT_CALCRECT: u32 = 0x400;
+            let mut r = RectW { left: 0, top: 0, right: 0, bottom: 0 };
+            let w = wide(text);
+            unsafe {
+                let old = SelectObject(self.mem_dc, font);
+                DrawTextW(
+                    self.mem_dc,
+                    w.as_ptr(),
+                    (w.len().saturating_sub(1)) as i32,
+                    &mut r,
+                    DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                let _ = SelectObject(self.mem_dc, old);
+            }
+            r.right - r.left
+        }
+
+        /// Where "Eats" starts after a thin "Lüser", one ordinary space on.
+        unsafe fn eats_offset(&self) -> i32 {
+            unsafe { self.text_width(self.font_wordmark, "Lüser ") }
+        }
+
+        unsafe fn luser_name_width(&self, tab: usize) -> i32 {
+            if tab != crate::luser_ui::EATS_TAB {
+                unsafe { self.text_width(self.font_wordmark, "Lüser") }
+            } else {
+                unsafe { self.eats_offset() + self.text_width(self.font_wordmark_bold, "Eats") }
+            }
+        }
+
+        /// "Lüser", or "Lüser Eats" with the second word bold, from `x` on.
+        unsafe fn draw_luser_name(&self, tab: usize, x: i32, y: i32, color: u32) {
+            let right = PHONE_W as i32;
+            unsafe {
+                self.draw_text(self.font_wordmark, "Lüser", x, y, right, y + 52, color, DT_LEFT);
+                if tab == crate::luser_ui::EATS_TAB {
+                    let x = x + self.eats_offset();
+                    self.draw_text(self.font_wordmark_bold, "Eats", x, y, right, y + 52, color, DT_LEFT);
+                }
+            }
+        }
+
+        /// The opening screen: nothing but the small wordmark.
+        fn render_luser_splash(&mut self, tab: usize) -> &[u8] {
+            let theme = crate::luser_ui::theme(tab);
+            let buf = unsafe { std::slice::from_raw_parts_mut(self.bits, PHONE_W * PHONE_H * 4) };
+            crate::luser_ui::draw_chrome(buf, theme, 0, 0, 0, 0);
+            unsafe {
+                let x = (PHONE_W as i32 - self.luser_name_width(tab)) / 2;
+                self.draw_luser_name(tab, x, PHONE_H as i32 / 2 - 26, theme.text);
+            }
+            self.bgra_dib_to_opaque_rgba()
+        }
+    }
+
+    /// Whose look a screen has.
+    #[derive(Clone, Copy)]
+    enum Skin {
+        Brand(ModNamespace),
+        /// The Lüser app, by its handle on the phone.
+        Luser(u8),
+    }
+
     /// Per-DLL offscreen 3D phone-glass renderer. Uploads updated `512x896` RGBA8 textures
     /// into GTA VI's `TxdStore` only on splash launch or state changes (zero floating window).
     pub struct PhoneGlassRenderer {
@@ -1528,6 +1634,21 @@ pub mod glass_renderer {
             owner: ModNamespace,
             snapshot: Option<PhoneScreenSnapshot>,
         ) {
+            self.show(np, Skin::Brand(owner), snapshot);
+        }
+
+        /// The same for the Lüser app, which `np` knows by `handle`.
+        pub fn publish_luser(&mut self, np: &SharedNativePhone, handle: u8, snapshot: PhoneScreenSnapshot) {
+            self.show(np, Skin::Luser(handle), Some(snapshot));
+        }
+
+        fn show(&mut self, np: &SharedNativePhone, skin: Skin, snapshot: Option<PhoneScreenSnapshot>) {
+            let upload = |rgba: &[u8]| match skin {
+                Skin::Brand(owner) => np.upload_app_screen(owner, rgba, PHONE_W as u32, PHONE_H as u32),
+                // SAFETY: the surface is a whole screen of RGBA pixels.
+                Skin::Luser(handle) => rgba.len() == PHONE_W * PHONE_H * 4
+                    && unsafe { np.upload_app_screen_handle(handle, rgba.as_ptr(), PHONE_W as u32, PHONE_H as u32) },
+            };
             let Some(snap) = snapshot else {
                 self.last_snap = None;
                 self.splash_remaining = 0;
@@ -1546,16 +1667,20 @@ pub mod glass_renderer {
                 self.splash_remaining -= 1;
                 if !self.splash_drawn {
                     self.splash_drawn = true;
-                    let brand = AppBrand::for_namespace(owner);
-                    let rgba = surface.render_splash(brand);
-                    let _ = np.upload_app_screen(owner, rgba, PHONE_W as u32, PHONE_H as u32);
+                    let _ = upload(match skin {
+                        Skin::Brand(owner) => surface.render_splash(AppBrand::for_namespace(owner)),
+                        Skin::Luser(_) => surface.render_luser_splash(snap.active_tab),
+                    });
                 }
                 return;
             }
 
             if self.last_snap.as_ref() != Some(&snap) {
-                let rgba = surface.render_screen(&snap);
-                if np.upload_app_screen(owner, rgba, PHONE_W as u32, PHONE_H as u32) {
+                let rgba = match skin {
+                    Skin::Brand(_) => surface.render_screen(&snap),
+                    Skin::Luser(_) => surface.render_luser(&snap),
+                };
+                if upload(rgba) {
                     self.last_snap = Some(snap);
                 }
             }

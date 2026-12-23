@@ -9,6 +9,7 @@ use crate::image::GameImage;
 use crate::native::{hashes, EntityHandle, NativeRegistry, NativeValue};
 use crate::staging::FIND_RADIUS_M;
 use crate::tick::GameContext;
+use crate::vehicles::NearbyVehicles;
 
 /// Binary-verified RVA of GTA VI 1.0.2.1 `vehicle_create.submit`.
 pub const RVA_VEHICLE_CREATE_SUBMIT: u32 = 0x04AB_E250;
@@ -231,7 +232,18 @@ impl LiveVehicleSpawner {
 }
 
 /// The vehicle of `model_hash` closest to `pos`, if one is within `radius_m`.
-fn closest_vehicle(
+pub(crate) fn closest_vehicle(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    pos: [f32; 3],
+    radius_m: f32,
+    model_hash: u64,
+) -> Option<EntityHandle> {
+    query_closest_vehicle(ctx, registry, pos, radius_m, model_hash).filter(|veh| veh.is_valid())
+}
+
+/// Returns the engine's handle (possibly empty), or None when the query failed.
+pub(crate) fn query_closest_vehicle(
     ctx: GameContext,
     registry: &NativeRegistry,
     pos: [f32; 3],
@@ -248,21 +260,31 @@ fn closest_vehicle(
             NativeValue::Int(70),
         ],
     ) {
-        Ok(NativeValue::Handle(veh)) if veh.is_valid() => Some(veh),
+        Ok(NativeValue::Handle(veh)) => Some(veh),
         _ => None,
     }
 }
 
 /// The vehicles of `model_hash` around a spawn point.
 ///
-/// The game only answers with the closest one, so a vehicle standing nearer would hide the one just
-/// spawned. Asking from several points around `pos` finds the others.
+/// From the list of vehicles around the player, or by asking the game where that does not reach or
+/// `ask_game` says that the list has not helped. Asking can crash the game over who sits in a
+/// vehicle of this model (see [`crate::vehicles`]). It only answers with the closest one, so a
+/// vehicle standing nearer would hide the one just spawned: several points around `pos` find both.
 pub fn vehicles_near(
     ctx: GameContext,
     registry: &NativeRegistry,
     pos: [f32; 3],
     model_hash: u64,
+    ask_game: bool,
 ) -> Vec<EntityHandle> {
+    let nearby = NearbyVehicles::find(ctx, registry);
+    if let Some(listed) = nearby.within(pos, FIND_RADIUS_M) {
+        let listed: Vec<_> = listed.filter(|&veh| is_live_vehicle(ctx, registry, veh, model_hash)).collect();
+        if !ask_game || !listed.is_empty() {
+            return listed;
+        }
+    }
     const HALF: f32 = FIND_RADIUS_M / 2.0;
     let mut vehicles: Vec<EntityHandle> =
         closest_vehicle(ctx, registry, pos, FIND_RADIUS_M, model_hash).into_iter().collect();
@@ -320,6 +342,33 @@ pub fn release_vehicle(ctx: GameContext, registry: &NativeRegistry, vehicle: Ent
         hashes::SET_ENTITY_AS_NO_LONGER_NEEDED,
         &[NativeValue::U64(&raw mut handle as u64)],
     );
+}
+
+/// Whether taking `vehicle` is a theft. One that was only spawned is a stranger's to the game: whoever
+/// sees the player get on it calls the police.
+pub fn set_theirs_to_use(ctx: GameContext, registry: &NativeRegistry, vehicle: EntityHandle, is_theirs: bool) -> bool {
+    let set = |native: u64, value: bool| {
+        ctx.call(registry, native, &[NativeValue::Handle(vehicle), NativeValue::Bool(value)]).is_ok()
+    };
+    let owned = set(hashes::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, is_theirs);
+    let stolen = set(hashes::SET_VEHICLE_IS_STOLEN, !is_theirs);
+    // Taking it back makes it stolen, not hunted for already.
+    owned && stolen && (!is_theirs || set(hashes::SET_VEHICLE_IS_WANTED, false))
+}
+
+/// Makes the police forget the player's crimes and the vehicle they are in, or were last.
+pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
+    let ped = NativeValue::Handle(player);
+    let _ = ctx.call(registry, hashes::CLEAR_PLAYER_WANTED_LEVEL, &[ped]);
+    let _ = ctx.call(registry, hashes::DISCARD_CRIMES_OF_PED, &[ped]);
+    let last_too = NativeValue::Bool(true);
+    if let Ok(NativeValue::Handle(vehicle)) = ctx.call(registry, hashes::GET_VEHICLE_PED_IS_IN, &[ped, last_too]) {
+        if vehicle.is_valid() {
+            for mark in [hashes::SET_VEHICLE_IS_STOLEN, hashes::SET_VEHICLE_IS_WANTED] {
+                let _ = ctx.call(registry, mark, &[NativeValue::Handle(vehicle), NativeValue::Bool(false)]);
+            }
+        }
+    }
 }
 
 /// Registers a purchased/owned vehicle directly with GTA VI `1.0.2.1` so it is owned by the

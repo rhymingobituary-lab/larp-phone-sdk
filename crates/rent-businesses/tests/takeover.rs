@@ -1,11 +1,13 @@
-use larp_rent_businesses::catalog::{Catalog, PropertyKind};
+use larp_rent_businesses::catalog::PropertyKind;
 use larp_rent_businesses::takeover::{
     TakeoverAction, TakeoverEvent, TakeoverManager, TakeoverPhase, DAILY_TAKEOVER_CHANCE,
 };
 
+mod common;
+
 #[test]
 fn takeover_enforces_chance_business_only_single_active_and_police_exclusion() {
-    let cat = Catalog::default_leonida();
+    let cat = common::test_catalog(3);
     let house = cat.all().iter().find(|e| e.kind == PropertyKind::House).unwrap().id;
     let biz1 = cat.all().iter().find(|e| e.kind == PropertyKind::Club).unwrap().id;
     let biz2 = cat.all().iter().find(|e| e.kind == PropertyKind::Bar).unwrap().id;

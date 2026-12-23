@@ -2,6 +2,7 @@
 
 use crate::catalog::{Catalog, PropertyId};
 use crate::ledger::Ledger;
+use crate::settings::RentModifier;
 
 /// Orders in-game calendar dates; only comparisons are meaningful. `month` counts from 0, as the
 /// game does.
@@ -39,6 +40,19 @@ impl RentClock {
         ledger: &mut Ledger,
         suspended_property: Option<PropertyId>,
     ) -> Vec<RentPayment> {
+        Self::advance_with_modifier(
+            current_game_day, catalog, ledger, suspended_property, RentModifier::Standard,
+        )
+    }
+
+    /// Uses the configured multiplier for any freshly due payout.
+    pub fn advance_with_modifier(
+        current_game_day: u32,
+        catalog: &Catalog,
+        ledger: &mut Ledger,
+        suspended_property: Option<PropertyId>,
+        modifier: RentModifier,
+    ) -> Vec<RentPayment> {
         let Some(last_paid) = ledger.last_paid_day() else {
             ledger.set_last_paid_day(current_game_day);
             return Vec::new();
@@ -61,7 +75,7 @@ impl RentClock {
                 payments.push(RentPayment {
                     day: current_game_day,
                     property_id: prop_id,
-                    amount: entry.daily_rent,
+                    amount: modifier.apply(entry.daily_rent),
                 });
             }
         }

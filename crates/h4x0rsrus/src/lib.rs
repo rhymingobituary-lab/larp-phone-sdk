@@ -147,6 +147,15 @@ impl Default for HackerState {
     }
 }
 
+/// What to say some time after the wanted level was cleared, when it can be seen whether that held.
+pub fn purge_result(wanted_level: i32) -> &'static str {
+    if wanted_level > 0 {
+        "> [!!] LCPD still hunting. Try again"
+    } else {
+        "> [OK] LCPD wanted purged"
+    }
+}
+
 impl HackerState {
     /// Cycles a `HAARP` weather row through:
     /// 1st select -> `Temporary` (unfrozen, follows normal cycle after),
@@ -265,7 +274,7 @@ mod win_entry {
     use crate::terminal_ui::win_terminal::TerminalRenderer;
     use crate::terminal_ui::{render_hacker_icon_rgba, TerminalScreen, TERM_BG, TERM_GREEN};
     use crate::{
-        resolve_weather_hash, HackerState, HackerTab, WeatherMode, WeatherTransition, BANK_GRANTS,
+        purge_result, resolve_weather_hash, HackerState, HackerTab, WeatherMode, WeatherTransition, BANK_GRANTS,
     };
 
     // Binary-verified 1.0.2.1 live weather table RVAs (0x38-byte entries, u32 JOAAT hash at +0x00).
@@ -301,6 +310,7 @@ mod win_entry {
         splash_ticks: u8,
         splash_drawn: bool,
         tracker: InputTracker,
+        purge_check_ticks: Option<u8>,
     }
 
     struct LiveRuntime {
@@ -311,6 +321,7 @@ mod win_entry {
         notifier: Option<LiveNotifier>,
         phone: &'static SharedNativePhone,
         handle: u8,
+        logger: larp_native::log::ModLogger,
         state: Mutex<LiveState>,
         _tick: TickRegistration,
     }
@@ -319,6 +330,16 @@ mod win_entry {
     unsafe impl Send for LiveRuntime {}
 
     static LIVE_RUNTIME: OnceLock<LiveRuntime> = OnceLock::new();
+
+    /// About a second, for the game to act on it.
+    const PURGE_CHECK_TICKS: u8 = 40;
+
+    fn wanted_level(ctx: GameContext, rt: &LiveRuntime, player: larp_native::native::EntityHandle) -> i32 {
+        match ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]) {
+            Ok(NativeValue::Int(level)) => level,
+            _ => 0,
+        }
+    }
 
     fn on_live_tick(ctx: GameContext) {
         let Some(rt) = LIVE_RUNTIME.get() else {
@@ -340,21 +361,19 @@ mod win_entry {
         rt.phone.tick(ctx.tick_number(), up_held, down_held);
 
         // Continuous Never Wanted spoof
-        if st.app.never_wanted {
-            let wanted = match ctx.call(
-                &rt.registry,
-                hashes::GET_PLAYER_WANTED_LEVEL,
-                &[NativeValue::Handle(ped_handle)],
-            ) {
-                Ok(NativeValue::Int(w)) => w,
-                _ => 0,
-            };
-            if wanted > 0 {
-                let _ = ctx.call(
-                    &rt.registry,
-                    hashes::CLEAR_PLAYER_WANTED_LEVEL,
-                    &[NativeValue::Handle(ped_handle)],
-                );
+        if st.app.never_wanted && wanted_level(ctx, rt, ped_handle) > 0 {
+            larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
+        }
+        if let Some(left) = st.purge_check_ticks {
+            st.purge_check_ticks = left.checked_sub(1);
+            if left == 0 {
+                let wanted = wanted_level(ctx, rt, ped_handle);
+                rt.logger.info(&format!("purge: wanted level is now {wanted}"));
+                st.app.status_line = purge_result(wanted).to_string();
+                if let Some(notifier) = rt.notifier {
+                    let text = if wanted > 0 { "Police are still after you" } else { "Wanted level cleared!" };
+                    unsafe { notifier.post_mobile_card("H4x0rsRus", text, 4.0) };
+                }
             }
         }
 
@@ -507,21 +526,14 @@ mod win_entry {
                 }
                 HackerTab::Police => {
                     if st.app.selected == 0 {
-                        let _ = ctx.call(
-                            &rt.registry,
-                            hashes::CLEAR_PLAYER_WANTED_LEVEL,
-                            &[NativeValue::Handle(ped_handle)],
-                        );
-                        st.app.status_line = "> [OK] LCPD wanted purged".to_string();
-                        post_note("Wanted level cleared!");
+                        rt.logger.info(&format!("purge: wanted level was {}", wanted_level(ctx, rt, ped_handle)));
+                        larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
+                        st.app.status_line = "> Purging LCPD records...".to_string();
+                        st.purge_check_ticks = Some(PURGE_CHECK_TICKS);
                     } else {
                         st.app.never_wanted = !st.app.never_wanted;
                         if st.app.never_wanted {
-                            let _ = ctx.call(
-                                &rt.registry,
-                                hashes::CLEAR_PLAYER_WANTED_LEVEL,
-                                &[NativeValue::Handle(ped_handle)],
-                            );
+                            larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
                         }
                         let state_str = if st.app.never_wanted { "ENABLED" } else { "DISABLED" };
                         st.app.status_line = format!("> [OK] Never Wanted: {state_str}");
@@ -598,6 +610,7 @@ mod win_entry {
             notifier,
             phone,
             handle,
+            logger: larp_native::log::ModLogger::open_named("h4x0rsrus"),
             state: Mutex::new(LiveState {
                 app: HackerState::default(),
                 renderer: None,
@@ -605,6 +618,7 @@ mod win_entry {
                 splash_ticks: 0,
                 splash_drawn: false,
                 tracker: InputTracker::new(),
+                purge_check_ticks: None,
             }),
             _tick: tick,
         });
@@ -690,6 +704,8 @@ mod tests {
         assert_eq!(s_pol.rows.len(), 2);
         assert!(s_pol.rows[0].subtitle.contains("3*"));
         assert_eq!(s_pol.rows[1].badge, "[OFF]");
+
+        assert!(purge_result(0).contains("[OK]") && purge_result(2).contains("still"));
 
         st.never_wanted = true;
         let s_pol_on = st.build_screen(8_905, 0);

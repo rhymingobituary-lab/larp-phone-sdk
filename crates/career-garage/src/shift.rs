@@ -1,7 +1,12 @@
 //! Pure shift lifecycle state machine covering all 5 jobs, outfit/vehicle restoration,
 //! death continuity (no duplicated customer/payout), and destination changes.
 
-use crate::jobs::{car_delivery, mail, pizza, taxi, truck, JobKind, Point};
+use crate::places::with_place;
+use crate::jobs::{car_delivery, food, mail, taxi, truck, JobKind, Point};
+use crate::venues::nearest_venue;
+
+/// A fare does not wait where the taxi is.
+const MIN_RIDE_TO_FARE_M: f32 = 100.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedCharacterAppearance {
@@ -17,10 +22,12 @@ pub enum ShiftError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShiftStage {
-    /// Taxi: heading to passenger; Pizza: heading to restaurant; Truck: heading to depot; CarDelivery: heading to customer car.
+    /// Taxi: heading to passenger; Food: heading to restaurant; Truck: heading to depot; CarDelivery: heading to customer car.
     ToPickup,
     /// Active leg to destination (for Mail, `stop_index` in `0..4`).
     ToDropoff { stop_index: usize },
+    /// All deliveries done: paid once the player gets out of the work vehicle.
+    Returning,
     /// Shift ended cleanly; no further payouts permitted.
     Ended,
 }
@@ -30,6 +37,8 @@ pub enum JobEvent {
     ArrivedPickup { game_time_secs: u32 },
     CompletedStopOrDropoff { game_time_secs: u32 },
     ChangeDestination,
+    /// The player is no longer in the work vehicle.
+    LeftWorkVehicle,
     PlayerDied,
     MissionEntered,
 }
@@ -40,7 +49,10 @@ pub enum JobAction {
     SpawnCompanyVehicle(u64),
     SpawnCustomerVehicle { model_hash: u64, pos: Point },
     SetRoute { target: Point, label: String },
-    PayStop { job: JobKind, base_pay: u64, on_time: bool, completes_round: bool },
+    /// The deliveries are done; tell the player to park and get out.
+    ParkAndGetOut,
+    /// The one payment of a shift, for all its stops.
+    PayShift { job: JobKind, on_time_stops: u32, late_stops: u32 },
     PreserveActiveOrderAfterDeath { target: Point },
     RestoreOutfit(SavedCharacterAppearance),
     CleanupShiftEntities,
@@ -62,6 +74,8 @@ pub struct Shift {
     pub deadline_secs: u32,
     pub active_target: Point,
     pub customer_spawned: bool,
+    on_time_stops: u32,
+    late_stops: u32,
 }
 
 impl Shift {
@@ -84,25 +98,32 @@ impl Shift {
         game_time_secs: u32,
         mission_active: bool,
         player_pos: [f32; 3],
+        turn: u32,
     ) -> Result<(Self, Vec<JobAction>), ShiftError> {
+        // From where the player is sent for the vehicle, so that both are the same business.
+        let venue = nearest_venue(job, player_pos).pos;
         let dist2 = |p: Point| {
-            let dx = p.x - player_pos[0];
-            let dy = p.y - player_pos[1];
+            let dx = p.x - venue.x;
+            let dy = p.y - venue.y;
             dx * dx + dy * dy
         };
         let best_idx = match job {
             JobKind::Taxi => taxi::TAXI_ORDERS
                 .iter()
                 .enumerate()
+                .filter(|(_, order)| dist2(order.pickup) >= MIN_RIDE_TO_FARE_M * MIN_RIDE_TO_FARE_M)
                 .min_by(|a, b| dist2(a.1.pickup).total_cmp(&dist2(b.1.pickup)))
                 .map(|(i, _)| i)
                 .unwrap_or(0),
-            JobKind::Pizza => pizza::PIZZA_ORDERS
-                .iter()
-                .enumerate()
-                .min_by(|a, b| dist2(a.1.restaurant_pos).total_cmp(&dist2(b.1.restaurant_pos)))
-                .map(|(i, _)| i)
-                .unwrap_or(0),
+            JobKind::Food => {
+                // Each of the restaurant's customers in turn.
+                let away = |order: &food::FoodOrder| dist2(order.restaurant_pos);
+                let nearest = food::FOOD_ORDERS.iter().map(away).fold(f32::INFINITY, f32::min);
+                let its: Vec<usize> = (0..food::FOOD_ORDERS.len())
+                    .filter(|&i| away(&food::FOOD_ORDERS[i]) <= nearest + 1.0)
+                    .collect();
+                its.get(turn as usize % its.len().max(1)).copied().unwrap_or(0)
+            }
             JobKind::Mail => mail::MAIL_ROUNDS
                 .iter()
                 .enumerate()
@@ -125,7 +146,7 @@ impl Shift {
         Self::start_at_index(job, saved_appearance, game_time_secs, mission_active, best_idx)
     }
 
-    fn start_at_index(
+    pub fn start_at_index(
         job: JobKind,
         saved_appearance: SavedCharacterAppearance,
         game_time_secs: u32,
@@ -140,45 +161,26 @@ impl Shift {
             actions.push(JobAction::SpawnCompanyVehicle(veh_hash));
         }
 
-        let (stage, target, label) = match job {
-            JobKind::Taxi => {
-                let o = taxi::order_for(order_index);
-                (ShiftStage::ToPickup, o.pickup, format!("Pick up passenger ({})", o.label))
-            }
-            JobKind::Pizza => {
-                let o = pizza::order_for(order_index);
-                (ShiftStage::ToPickup, o.restaurant_pos, format!("Collect pizza at {}", o.restaurant_name))
-            }
-            JobKind::Mail => {
-                let r = mail::round_for(order_index);
-                (ShiftStage::ToDropoff { stop_index: 0 }, r.stops[0], format!("{} (Stop 1/4)", r.route_name))
-            }
-            JobKind::Truck => {
-                let h = truck::haul_for(order_index);
-                (ShiftStage::ToPickup, h.pickup, format!("Load cargo: {}", h.depot_name))
-            }
-            JobKind::CarDelivery => {
-                let o = car_delivery::order_for(order_index);
-                actions.push(JobAction::SpawnCustomerVehicle {
-                    model_hash: o.model_hash,
-                    pos: o.pickup,
-                });
-                (ShiftStage::ToPickup, o.pickup, format!("Pick up customer's {}", o.vehicle_name))
-            }
+        let stage = if job == JobKind::Mail {
+            ShiftStage::ToDropoff { stop_index: 0 }
+        } else {
+            ShiftStage::ToPickup
         };
-
-        actions.push(JobAction::SetRoute { target, label });
-
-        let shift = Self {
+        let mut shift = Self {
             job,
             saved_appearance,
             stage,
             order_index,
             started_at_secs: game_time_secs,
             deadline_secs: game_time_secs.saturating_add(job.time_limit_secs()),
-            active_target: target,
+            active_target: Point::new(0.0, 0.0, 0.0),
             customer_spawned: true,
+            on_time_stops: 0,
+            late_stops: 0,
         };
+        let (target, label) = shift.pickup_for_current_order(&mut actions);
+        shift.active_target = target;
+        actions.push(JobAction::SetRoute { target, label });
         Ok((shift, actions))
     }
 
@@ -203,59 +205,40 @@ impl Shift {
                 let ShiftStage::ToDropoff { stop_index } = self.stage else {
                     return Vec::new();
                 };
-                let on_time = game_time_secs <= self.deadline_secs;
-                let base_pay = self.job.base_pay();
-
-                if self.job == JobKind::Mail {
-                    let next_stop = stop_index + 1;
-                    let completes_round = next_stop >= mail::STOPS_PER_ROUND;
-                    let mut actions = vec![JobAction::PayStop {
-                        job: self.job,
-                        base_pay,
-                        on_time,
-                        completes_round,
-                    }];
-                    if completes_round {
-                        self.order_index += 1;
-                        let r = mail::round_for(self.order_index);
-                        self.stage = ShiftStage::ToDropoff { stop_index: 0 };
-                        self.active_target = r.stops[0];
-                        self.deadline_secs =
-                            game_time_secs.saturating_add(self.job.time_limit_secs());
-                        actions.push(JobAction::SetRoute {
-                            target: r.stops[0],
-                            label: format!("{} (Stop 1/4)", r.route_name),
-                        });
-                    } else {
-                        let r = mail::round_for(self.order_index);
-                        self.stage = ShiftStage::ToDropoff { stop_index: next_stop };
-                        self.active_target = r.stops[next_stop];
-                        actions.push(JobAction::SetRoute {
-                            target: r.stops[next_stop],
-                            label: format!("{} (Stop {}/4)", r.route_name, next_stop + 1),
-                        });
-                    }
-                    actions
+                if game_time_secs <= self.deadline_secs {
+                    self.on_time_stops += 1;
                 } else {
-                    let mut actions = vec![JobAction::PayStop {
-                        job: self.job,
-                        base_pay,
-                        on_time,
-                        completes_round: true,
-                    }];
-                    self.order_index += 1;
-                    self.started_at_secs = game_time_secs;
-                    self.deadline_secs =
-                        game_time_secs.saturating_add(self.job.time_limit_secs());
-                    let (next_target, label) = self.pickup_for_current_order(&mut actions);
-                    self.stage = ShiftStage::ToPickup;
-                    self.active_target = next_target;
-                    actions.push(JobAction::SetRoute {
-                        target: next_target,
-                        label,
-                    });
-                    actions
+                    self.late_stops += 1;
                 }
+                let next_stop = stop_index + 1;
+                if next_stop >= self.delivery_count() {
+                    self.stage = ShiftStage::Returning;
+                    // Whoever hands the goods over on foot has already parked.
+                    return if self.job.is_hand_delivered() {
+                        Vec::new()
+                    } else {
+                        vec![JobAction::ParkAndGetOut]
+                    };
+                }
+                let round = mail::round_for(self.order_index);
+                self.stage = ShiftStage::ToDropoff { stop_index: next_stop };
+                self.active_target = round.stops[next_stop];
+                vec![JobAction::SetRoute {
+                    target: self.active_target,
+                    label: self.mail_stop_label(next_stop),
+                }]
+            }
+            JobEvent::LeftWorkVehicle => {
+                if self.stage != ShiftStage::Returning {
+                    return Vec::new();
+                }
+                let mut actions = vec![JobAction::PayShift {
+                    job: self.job,
+                    on_time_stops: self.on_time_stops,
+                    late_stops: self.late_stops,
+                }];
+                actions.extend(self.finish());
+                actions
             }
             JobEvent::ChangeDestination => {
                 self.order_index += 1;
@@ -273,7 +256,7 @@ impl Shift {
                             self.active_target = r.stops[idx];
                             actions.push(JobAction::SetRoute {
                                 target: self.active_target,
-                                label: format!("{} (Stop {}/4)", r.route_name, idx + 1),
+                                label: self.mail_stop_label(idx),
                             });
                         } else {
                             let (target, label) = self.dropoff_for_current_order();
@@ -281,7 +264,7 @@ impl Shift {
                             actions.push(JobAction::SetRoute { target, label });
                         }
                     }
-                    ShiftStage::Ended => {}
+                    ShiftStage::Returning | ShiftStage::Ended => {}
                 }
                 actions
             }
@@ -291,14 +274,30 @@ impl Shift {
                     target: self.active_target,
                 }]
             }
-            JobEvent::MissionEntered => {
-                let plan = self.end();
-                vec![
-                    JobAction::RestoreOutfit(plan.saved_appearance),
-                    JobAction::CleanupShiftEntities,
-                ]
-            }
+            JobEvent::MissionEntered => self.finish(),
         }
+    }
+
+    pub const fn delivery_count(&self) -> usize {
+        if matches!(self.job, JobKind::Mail) {
+            mail::STOPS_PER_ROUND
+        } else {
+            1
+        }
+    }
+
+    fn mail_stop_label(&self, stop_index: usize) -> String {
+        let round = mail::round_for(self.order_index);
+        let text = with_place("Deliver mail", "to", round.stops[stop_index]);
+        format!("{text} ({}/{})", stop_index + 1, self.delivery_count())
+    }
+
+    fn finish(&mut self) -> Vec<JobAction> {
+        let plan = self.end();
+        vec![
+            JobAction::RestoreOutfit(plan.saved_appearance),
+            JobAction::CleanupShiftEntities,
+        ]
     }
 
     /// Ends the shift, stops all future payouts, and returns the exact restoration plan.
@@ -315,19 +314,19 @@ impl Shift {
         match self.job {
             JobKind::Taxi => {
                 let o = taxi::order_for(self.order_index);
-                (o.pickup, format!("Pick up passenger ({})", o.label))
+                (o.pickup, with_place("Pick up your fare", "at", o.pickup))
             }
-            JobKind::Pizza => {
-                let o = pizza::order_for(self.order_index);
-                (o.restaurant_pos, format!("Collect pizza at {}", o.restaurant_name))
+            JobKind::Food => {
+                let o = food::order_for(self.order_index);
+                (o.restaurant_pos, with_place("Pick up the food", "at", o.restaurant_pos))
             }
             JobKind::Mail => {
                 let r = mail::round_for(self.order_index);
-                (r.stops[0], format!("{} (Stop 1/4)", r.route_name))
+                (r.stops[0], self.mail_stop_label(0))
             }
             JobKind::Truck => {
                 let h = truck::haul_for(self.order_index);
-                (h.pickup, format!("Load cargo: {}", h.depot_name))
+                (h.pickup, with_place("Pick up cargo", "at", h.pickup))
             }
             JobKind::CarDelivery => {
                 let o = car_delivery::order_for(self.order_index);
@@ -335,7 +334,7 @@ impl Shift {
                     model_hash: o.model_hash,
                     pos: o.pickup,
                 });
-                (o.pickup, format!("Pick up customer's {}", o.vehicle_name))
+                (o.pickup, with_place("Pick up the car", "at", o.pickup))
             }
         }
     }
@@ -344,23 +343,23 @@ impl Shift {
         match self.job {
             JobKind::Taxi => {
                 let o = taxi::order_for(self.order_index);
-                (o.dropoff, format!("Drop off passenger ({})", o.label))
+                (o.dropoff, with_place("Drop off your fare", "at", o.dropoff))
             }
-            JobKind::Pizza => {
-                let o = pizza::order_for(self.order_index);
-                (o.customer_pos, format!("Deliver pizza from {}", o.restaurant_name))
+            JobKind::Food => {
+                let o = food::order_for(self.order_index);
+                (o.customer_pos, with_place("Deliver the food", "to", o.customer_pos))
             }
             JobKind::Mail => {
                 let r = mail::round_for(self.order_index);
-                (r.stops[0], format!("{} (Stop 1/4)", r.route_name))
+                (r.stops[0], self.mail_stop_label(0))
             }
             JobKind::Truck => {
                 let h = truck::haul_for(self.order_index);
-                (h.dropoff, format!("Deliver cargo: {}", h.depot_name))
+                (h.dropoff, with_place("Deliver the cargo", "to", h.dropoff))
             }
             JobKind::CarDelivery => {
                 let o = car_delivery::order_for(self.order_index);
-                (o.workshop, format!("Deliver {} to workshop", o.vehicle_name))
+                (o.workshop, with_place("Deliver the car", "to", o.workshop))
             }
         }
     }

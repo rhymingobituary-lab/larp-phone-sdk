@@ -17,6 +17,8 @@ fn progression_levels_every_five_rounds_through_ten_and_persists_per_slot() {
     assert_eq!(p.level(JobKind::Taxi), 10);
     p.set_pay_multiplier(2.5);
     p.show_job_panel = false;
+    p.luser.pay_multiplier = 0.5;
+    p.luser.passengers_react = false;
 
     let dir = std::env::temp_dir().join(format!("larp_career_prog_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

@@ -4,6 +4,35 @@ Build and run apps that live **directly on Jason & Lucia's real 3D smartphone gl
 
 No floating 2D windows. No VISE or VIper runtime required. Zero external Cargo dependencies.
 
+## In-game screenshots
+
+Screenshots from the current LarpCity test build. Select an image to open it at full size.
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/phone-home-page-1.jpg"><img src="docs/images/phone-home-page-1.jpg" alt="The 3D phone home screen with stock apps, WageSlave and BuckMe Foreclosures" width="420" /></a><br>Phone home · Page 1</td>
+    <td align="center"><a href="docs/images/phone-home-page-2.jpg"><img src="docs/images/phone-home-page-2.jpg" alt="Second phone page with Leonida Super Autos, Homestead and H4x0rsRus" width="420" /></a><br>Phone home · Page 2</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/wageslave-jobs.jpg"><img src="docs/images/wageslave-jobs.jpg" alt="WageSlave listing taxi, food, mail, truck and car delivery jobs" width="420" /></a><br>WageSlave · Jobs</td>
+    <td align="center"><a href="docs/images/leonida-super-autos-catalog.jpg"><img src="docs/images/leonida-super-autos-catalog.jpg" alt="Leonida Super Autos browsing the car catalog" width="420" /></a><br>Leonida Super Autos · Catalog</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/h4x0rsrus-banks.jpg"><img src="docs/images/h4x0rsrus-banks.jpg" alt="H4x0rsRus Banks tab with BuckMe balance options" width="280" /></a><br>H4x0rsRus · Banks</td>
+    <td align="center"><a href="docs/images/h4x0rsrus-haarp.jpg"><img src="docs/images/h4x0rsrus-haarp.jpg" alt="H4x0rsRus HAARP tab with weather controls" width="280" /></a><br>H4x0rsRus · HAARP</td>
+    <td align="center"><a href="docs/images/h4x0rsrus-police.jpg"><img src="docs/images/h4x0rsrus-police.jpg" alt="H4x0rsRus Police tab with wanted level options" width="280" /></a><br>H4x0rsRus · Police</td>
+  </tr>
+</table>
+
+<details>
+<summary>Earlier screenshots</summary>
+
 <p align="center">
   <img src="docs/images/buckme-foreclosures.jpg" alt="BuckMe Foreclosures running natively on Lucia's 3D smartphone" width="49%" />
   <img src="docs/images/sinkhole-realty.jpg" alt="Sinkhole Realty running natively on Lucia's 3D smartphone" width="49%" />
@@ -12,6 +41,8 @@ No floating 2D windows. No VISE or VIper runtime required. Zero external Cargo d
   <img src="docs/images/leonida-super-autos.jpg" alt="Leonida Super Autos running natively on Lucia's 3D smartphone" width="49%" />
   <img src="docs/images/phone-grid-page2.jpg" alt="Custom circular app icons paginated onto Page 2 of Lucia's 3D smartphone" width="49%" />
 </p>
+
+</details>
 
 ---
 
@@ -34,9 +65,9 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 | DLL | In-Phone App | Summary | Inspired By |
 | --- | --- | --- | --- |
-| `larp_career_garage.dll` | **WageSlave** | 5 jobs (Taxi, Pizza, Mail, Truck, Car Delivery), a showroom with new stock every day, boats/aircraft, garage | [Dispatch Life](https://github.com/HUKZSH/Dispatch-Life) by **HUKZSH** |
-| `larp_rent_businesses.dll` | **BuckMe Foreclosures** | 520 properties across 13 districts, daily BuckMe passive rent, 3-page app (`Mine`/`Here`/`For Sale`) | [Rent Mod](https://github.com/extralifemike/gta6-rent-mod) by **extralifemike** |
-| `larp_homes.dll` | **Sinkhole Realty** | 13 homes, 20 garages (22 bays), QuickWarp; the decor catalog and pets pages are previews that place nothing in the world yet | [Homestead](https://git.gtahub.st/seven/homestead) by **svnvs / seven** |
+| `larp_career_garage.dll` | **WageSlave** and **Lüser** | WageSlave: mail, truck and car delivery, a showroom with new stock every day, boats/aircraft, garage. Lüser: taxi rides with real passengers and Lüser Eats food runs | [Dispatch Life](https://github.com/HUKZSH/Dispatch-Life) by **HUKZSH** |
+| `larp_rent_businesses.dll` | **BuckMe Foreclosures** | 511 shop map pins with the Rent Mod v1.0 catalog, daily BuckMe rent, phone app (`Mine`/`Nearby`/`For Sale`/`Settings`) | [Rent Mod](https://github.com/extralifemike/gta6-rent-mod) by **extralifemike** |
+| `larp_homes.dll` | **Homestead** | Phone shortcut to the original Homestead menu. Requires the separately installed Homestead mod and default keyboard controls. | [Homestead](https://git.gtahub.st/seven/homestead) by **svnvs / seven** |
 | `larp_walkin_dealers.dll` | **Leonida Super Autos** | 44 binary-verified vehicles, 6 Leonida showrooms (walk-in stand scan + catalog), BuckMe payment, local vehicle spawning | [ViceDealerships](https://gta6-mods.fr/en/vicedealerships-buy-cars-at-dealerships-in-world-story-save/) |
 | `larp_police_response.dll` | *(Automatic)* | Holds police back (360s by default) when a free-roam crime starts among known gang members; never during missions or from 4 wanted stars up | [Police Response Time](https://github.com/viper-mods/mod-police-response-time) by **viper-mods** (GPL-3.0+) |
 | `larp_h4x0rsrus.dll` | **H4x0rsRus** *(Optional)* | Black-and-green `>_` terminal sandbox app: **Banks** (*"H4ck the banks!"* `+$10k/$50k/$100k/$1M` to BuckMe Bank only), **HAARP** (*"H4ck the planet!"* weather control), **Police** (*"H4ck the Police!"* clear / Never Wanted) | Original (`rhymingobituary-lab`) |
@@ -44,7 +75,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 ### Install
 1. Close GTA VI and back up your story saves first.
 2. Copy whichever `.dll` files you want into your LarpCity `Larp/mods/` folder.
-3. Launch GTA VI normally, pull up the smartphone, and scroll down past **Settings** to access Page 2 icons.
+3. Open the in-game phone, highlight **WageSlave** on the bottom row, then tap and release **Down** to reach page 2.
 
 ### Controls (Integrated Native Phone Controls)
 - **Up / Down** (Arrows, D-Pad, Left Stick): Scroll list rows (or turn smartphone grid pages at top/bottom row)
@@ -52,7 +83,22 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 - **Space / Enter / Gamepad A**: Select / launch app
 - **Ctrl / Backspace / Esc / Gamepad B**: Back to phone home grid (without putting the phone away)
 
-> **Early Preview Note:** The native 3D phone rendering pipeline, multi-page icon injection, live BuckMe balance/transactions, map blips, vehicle spawning, and `larp-phone-sdk` ABI v1 are live and verified in-game on GTA VI `1.0.2.1`. The gameplay inside the showcase apps is an early preview: jobs, rent, deliveries and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times; mail, truck and car delivery, rent and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+
+### Lüser
+
+A parody gig-work app with two tabs, on the phone's app grid.
+
+- **Lüser (taxi):** collect the cab, pick up a fare who is waiting on the pavement, drop them off, then leave the cab in a parking space to get paid. Passengers mind how you drive.
+- **Lüser Eats:** walk into the restaurant, carry the bag out by hand, ride a scooter to a customer near by and take it to the door.
+- **Pay:** the listed pay sounds good. Then comes the vehicle rental fee.
+- **Settings:** passenger reactions on or off, and a pay multiplier for Lüser's jobs only. WageSlave has its own.
+
+Work vehicles are yours to use until you are paid; take one after that and it counts as stolen.
+
+In **BuckMe Foreclosures**, select **Route** from **For Sale** to set a waypoint. When you walk up to an unowned listing, press **Up Arrow** while the sale notification is on screen to open **Nearby** with the property selected. Select **Buy**, then select **Confirm** to purchase it. You can also open **Nearby** directly from the phone app.
+
+Under **Settings**, select a row to cycle its value. **Rent Modifier** defaults to **1×**. Sale listings show the purchase price, adjusted daily rent, and in-game days of rent needed to break even at the current rate. Raid preferences include a 10–60 minute response window plus **Off**, and **Base**, **Medium**, **Hard**, or **Very Hard** for two, four, six, or eight raiders. The regular build is awaiting live raid integration.
 
 ---
 
@@ -114,14 +160,18 @@ cargo build --release --target x86_64-pc-windows-msvc --workspace
 
 ---
 
+Building `career-garage` with `--features dev-log` writes what is only of use for finding out more about the game to its log, such as the voice lines people near by say. Published builds leave it out.
+
+---
+
 ## Credits & Attribution
 
 This project stands on the shoulders of the GTA VI modding community. Huge thanks to the original researchers and mod developers:
 
 - **letilav0** — [**VISE**](https://github.com/letilav0/VISE) (MIT License): GTA VI 1.0.2.1 ABI research, `scrThread_interp` entry invariants, native call ABI, `TxdStore` picture override mechanics, and `UiHomeScreenApp` bindings (`home + 0x28` / `0x40` / `0x50` / `0x90`). Also credits **ACDevkit/Kerosene** (BuckMe bank research), **ragetools/vi-natives**, **reditec/SparkIV**, and **reditec/openrage**.
 - **HUKZSH** — [**Dispatch Life**](https://github.com/HUKZSH/Dispatch-Life): Original concept & inspiration for `WageSlave` (`larp_career_garage.dll`). Cleanroom Rust implementation; no code, binaries, or assets copied.
-- **extralifemike** — [**Rent Mod**](https://github.com/extralifemike/gta6-rent-mod): Original concept & inspiration for `BuckMe Foreclosures` (`larp_rent_businesses.dll`). Cleanroom Rust implementation; no code or assets copied.
-- **svnvs / seven** — [**Homestead**](https://git.gtahub.st/seven/homestead): Original concept & inspiration for `Sinkhole Realty` (`larp_homes.dll`). Cleanroom Rust implementation; no code, binaries, or assets copied.
+- **extralifemike** — [**Rent Mod**](https://github.com/extralifemike/gta6-rent-mod): Original concept and source of the optional shop listing data for `BuckMe Foreclosures` (`larp_rent_businesses.dll`). See [catalog build setup](THIRD-PARTY.md#rent-mod-catalog).
+- **svnvs / seven** — [**Homestead**](https://git.gtahub.st/seven/homestead): Homes, garages and furnishing. The phone shortcut uses the native Homestead menu from the separately installed release.
 - **ViceDealerships author** — [**ViceDealerships**](https://gta6-mods.fr/en/vicedealerships-buy-cars-at-dealerships-in-world-story-save/): Original concept & inspiration for `Leonida Super Autos` (`larp_walkin_dealers.dll`). Cleanroom Rust implementation; no binaries or assets copied.
 - **viper-mods & Prince Sora** — [**Police Response Time**](https://github.com/viper-mods/mod-police-response-time) (GPL-3.0-or-later): Original VIper mod and 4-site police dispatch hook research behind `larp_police_response.dll`.
 - **LarpCity** — Native DLL mod loader for GTA VI.
@@ -132,6 +182,6 @@ See [`THIRD-PARTY.md`](THIRD-PARTY.md) for full provenance and license texts.
 
 ## License & Reuse
 
-- **Freeware / MIT ([`LICENSE`](LICENSE)):** The `larp-phone-sdk`, `larp_phone_host.dll`, `larp-native`, `H4x0rsRus`, and the 4 phone showcase mods (`WageSlave`, `BuckMe Foreclosures`, `Sinkhole Realty`, `Leonida Super Autos`) are free to use, modify, and integrate into your own mods. **If you use or build on this work, please include attribution to `rhymingobituary-lab` and the original community authors credited above.**
+- **Freeware / MIT ([`LICENSE`](LICENSE)):** The SDK, native phone apps and our Homestead shortcut are free to use, modify, and integrate into your own mods. Homestead has its own licence. **If you use or build on this work, please include attribution to `rhymingobituary-lab` and the original community authors credited above.**
 - **GPL-3.0-or-later ([`crates/police-response/LICENSE`](crates/police-response/LICENSE)):** `crates/police-response` (`larp_police_response.dll`) is strictly licensed under GPL-3.0-or-later in compliance with `viper-mods/mod-police-response-time`.
 - **Legal notice:** Contains zero game files, executables, assets, or keys. Use only with legally owned game files. Not affiliated with Rockstar Games or Take-Two Interactive.

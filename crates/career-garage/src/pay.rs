@@ -27,4 +27,10 @@ impl Pay {
         let mult = Self::clamp_multiplier(multiplier);
         ((base as f64) * level_factor * timing_factor * mult).round().max(1.0) as u64
     }
+
+    /// The pay for a whole shift: each stop at [`Self::for_completion`]'s rate.
+    pub fn for_shift(base: u64, level: u8, on_time: u32, late: u32, multiplier: f64) -> u64 {
+        u64::from(on_time) * Self::for_completion(base, level, true, multiplier)
+            + u64::from(late) * Self::for_completion(base, level, false, multiplier)
+    }
 }

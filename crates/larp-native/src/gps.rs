@@ -12,6 +12,7 @@
 
 use crate::native::{hashes, NativeRegistry, NativeValue};
 use crate::tick::GameContext;
+use crate::vehicles::NearbyVehicles;
 
 /// Stock pause-map / nearby-radar icon style (no permanent HUD route marker).
 pub const BLIP_STYLE_SAFEHOUSE: u32 = 0xFA79_D23F;
@@ -361,19 +362,9 @@ pub fn find_closest_road_spot(
     if let Some(hit) = query_road_node_25m(ctx, registry, search_pos) {
         return Some(hit);
     }
-    const DIRS: [(f32, f32); 8] = [
-        (1.0, 0.0),
-        (0.707_106_77, 0.707_106_77),
-        (0.0, 1.0),
-        (-0.707_106_77, 0.707_106_77),
-        (-1.0, 0.0),
-        (-0.707_106_77, -0.707_106_77),
-        (0.0, -1.0),
-        (0.707_106_77, -0.707_106_77),
-    ];
     for radius in [28.0_f32, 56.0_f32, 84.0_f32] {
         let mut best: Option<(([f32; 3], f32), f32)> = None;
-        for (dx, dy) in DIRS {
+        for (dx, dy) in COMPASS {
             let probe = [
                 search_pos[0] + dx * radius,
                 search_pos[1] + dy * radius,
@@ -393,52 +384,318 @@ pub fn find_closest_road_spot(
     None
 }
 
-/// Picks a discreet out-of-sight delivery spot on a real road roughly `45m` behind the player's
-/// facing direction (so the car never pops in right in front of the camera). Falls back to `32m`
-/// behind the player if no nearby road node resolves.
-pub fn find_out_of_sight_delivery_spot(
+/// How far outside the edge of the carriageway a parked vehicle's centre goes: about half a car's
+/// width, so its near wheels sit on the edge.
+const VERGE_M: f32 = 1.2;
+
+/// Delivered vehicles appear at least this far away, so they do not pop into view.
+const DELIVERY_MIN_M: f32 = 70.0;
+/// Further out the ground may not have streamed in yet.
+const DELIVERY_MAX_M: f32 = 140.0;
+const DELIVERY_IDEAL_M: f32 = 100.0;
+
+/// Free space a vehicle needs around it.
+const CLEARANCE_M: f32 = 5.0;
+
+const COMPASS: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (0.707_106_77, 0.707_106_77),
+    (0.0, 1.0),
+    (-0.707_106_77, 0.707_106_77),
+    (-1.0, 0.0),
+    (-0.707_106_77, -0.707_106_77),
+    (0.0, -1.0),
+    (0.707_106_77, -0.707_106_77),
+];
+
+/// A place to park next to a road, facing along with the traffic on that side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoadsideSpot {
+    pub pos: [f32; 3],
+    pub heading_deg: f32,
+    /// Distance from the middle of the road to its edge: small on quiet side streets.
+    pub half_width_m: f32,
+}
+
+/// The parking spot beside a road, given its middle and the nearest point on one edge. Traffic
+/// drives on the right, so the road is to the left of a parked vehicle.
+pub fn beside_road(centre: [f32; 3], edge: [f32; 3]) -> Option<RoadsideSpot> {
+    let (dx, dy) = (edge[0] - centre[0], edge[1] - centre[1]);
+    let half_width_m = dx.hypot(dy);
+    if !half_width_m.is_finite() || !(1.0..=40.0).contains(&half_width_m) || !edge[2].is_finite() {
+        return None;
+    }
+    let (out_x, out_y) = (dx / half_width_m, dy / half_width_m);
+    Some(RoadsideSpot {
+        pos: [edge[0] + out_x * VERGE_M, edge[1] + out_y * VERGE_M, edge[2]],
+        // Heading 0 faces +Y and grows anticlockwise, so facing (-out_y, out_x) is atan2(out_y, out_x).
+        heading_deg: out_y.atan2(out_x).to_degrees(),
+        half_width_m,
+    })
+}
+
+/// How unsuitable `spot` is for a delivery to a player at `player` facing `facing_rad` (lower is
+/// better), or `None` if it is too close or too far. Prefers quiet roads behind the player.
+pub fn delivery_cost(spot: &RoadsideSpot, player: [f32; 3], facing_rad: f32) -> Option<f32> {
+    let (dx, dy) = (spot.pos[0] - player[0], spot.pos[1] - player[1]);
+    let dist = dx.hypot(dy);
+    if !(DELIVERY_MIN_M..=DELIVERY_MAX_M).contains(&dist) {
+        return None;
+    }
+    // 1 straight ahead, -1 straight behind.
+    let ahead = (dx * -facing_rad.sin() + dy * facing_rad.cos()) / dist;
+    Some(
+        spot.half_width_m * 3.0
+            + (dist - DELIVERY_IDEAL_M).abs() * 0.3
+            + (ahead + 1.0) * 25.0
+            + (spot.pos[2] - player[2]).abs(),
+    )
+}
+
+/// Both sides of each road found around `around`, probing at `rings` metres from it.
+fn roadside_spots(
     ctx: GameContext,
     registry: &NativeRegistry,
-    player_pos: [f32; 3],
-    player_heading_deg: f32,
-) -> ([f32; 3], f32) {
-    // GTA heading: 0 deg = +Y (north), 90 deg = -X (west); forward = (-sin(h), cos(h)).
-    // Behind player = (+sin(h), -cos(h)).
-    let h_rad = player_heading_deg.to_radians();
-    let behind_x = h_rad.sin();
-    let behind_y = -h_rad.cos();
-
-    for dist in [45.0_f32, 65.0_f32, 30.0_f32] {
-        let probe = [
-            player_pos[0] + behind_x * dist,
-            player_pos[1] + behind_y * dist,
-            player_pos[2],
-        ];
-        if let Some((node_pos, node_hdg)) = find_closest_road_spot(ctx, registry, probe) {
-            let dx = node_pos[0] - player_pos[0];
-            let dy = node_pos[1] - player_pos[1];
-            let d = (dx * dx + dy * dy).sqrt();
-            if (18.0..=110.0).contains(&d) {
-                return ([node_pos[0], node_pos[1], node_pos[2] + 0.5], node_hdg);
+    around: [f32; 3],
+    rings: &[f32],
+) -> Vec<RoadsideSpot> {
+    let probes = rings.iter().flat_map(|&r| {
+        COMPASS.iter().map(move |&(x, y)| [around[0] + x * r, around[1] + y * r, around[2]])
+    });
+    let mut nodes: Vec<[f32; 3]> = Vec::new();
+    for probe in std::iter::once(around).chain(probes) {
+        if let Some((node, _)) = query_road_node_25m(ctx, registry, probe) {
+            if nodes.iter().all(|n| (n[0] - node[0]).hypot(n[1] - node[1]) > 3.0) {
+                nodes.push(node);
             }
         }
     }
+    nodes
+        .into_iter()
+        .flat_map(|node| [(node, 0), (node, 1)])
+        .filter_map(|(node, side)| {
+            let mut edge = AlignedVec4::default();
+            let found = ctx.call(
+                registry,
+                hashes::GET_POSITION_BY_SIDE_OF_ROAD,
+                &[
+                    NativeValue::Vec3(node),
+                    NativeValue::Int(side),
+                    NativeValue::U64(&raw mut edge as u64),
+                ],
+            );
+            // SAFETY: the native writes `edge` through the pointer above.
+            let edge = unsafe { std::ptr::read_volatile(&raw const edge) }.0;
+            (found == Ok(NativeValue::Bool(true))).then_some(())?;
+            beside_road(node, [edge[0], edge[1], edge[2]])
+        })
+        .collect()
+}
 
-    // Fallback: 32m behind the player if off-road / remote beach.
-    (
-        [
-            player_pos[0] + behind_x * 32.0,
-            player_pos[1] + behind_y * 32.0,
-            player_pos[2] + 0.5,
+/// Whether no vehicle is in the way at `spot`. Where the list does not reach nothing is known, which
+/// is not good enough.
+fn is_clear(vehicles: &NearbyVehicles, spot: &RoadsideSpot, half_length: f32) -> bool {
+    vehicles.is_near(spot.pos, CLEARANCE_M.max(half_length + 2.0)) == Some(false)
+}
+
+fn is_off_road(ctx: GameContext, registry: &NativeRegistry, spot: &RoadsideSpot) -> bool {
+    ctx.call(registry, hashes::IS_POINT_ON_ROAD, &[NativeValue::Vec3(spot.pos)])
+        == Ok(NativeValue::Bool(false))
+}
+
+/// A point a pedestrian can stand on near `pos`, if there is one within a few metres. Also tells
+/// open ground from the inside of a wall.
+pub fn standing_point(ctx: GameContext, registry: &NativeRegistry, pos: [f32; 3]) -> Option<[f32; 3]> {
+    let mut out = AlignedVec4::default();
+    let found = ctx.call(
+        registry,
+        hashes::GET_SAFE_COORD_FOR_PED,
+        &[
+            NativeValue::Vec3(pos),
+            NativeValue::Bool(false),
+            NativeValue::U64(&raw mut out as u64),
+            NativeValue::Int(0),
         ],
-        player_heading_deg,
-    )
+    );
+    // SAFETY: the native writes `out` through the pointer above.
+    let [x, y, z, _] = unsafe { std::ptr::read_volatile(&raw const out) }.0;
+    let near = (x - pos[0]).hypot(y - pos[1]) <= 6.0 && (z - pos[2]).abs() <= 4.0;
+    (found == Ok(NativeValue::Bool(true)) && near).then_some([x, y, z])
+}
+
+/// Where someone would wait for a taxi near `around`, and which way they face to see it come: on
+/// the pavement of the nearest road, on the same level, never on the road itself.
+pub fn waiting_spot(ctx: GameContext, registry: &NativeRegistry, around: [f32; 3]) -> Option<([f32; 3], f32)> {
+    const WITHIN_M: f32 = 45.0;
+    const LEVEL_M: f32 = 2.5;
+    let dist = |at: [f32; 3]| (at[0] - around[0]).hypot(at[1] - around[1]);
+    let mut spots = roadside_spots(ctx, registry, around, &[20.0, 40.0]);
+    spots.retain(|spot| dist(spot.pos) <= WITHIN_M && (spot.pos[2] - around[2]).abs() <= LEVEL_M);
+    spots.sort_by(|a, b| dist(a.pos).total_cmp(&dist(b.pos)));
+    spots.into_iter().find_map(|spot| {
+        let at = standing_point(ctx, registry, spot.pos)?;
+        let beside = (at[0] - spot.pos[0]).hypot(at[1] - spot.pos[1]) <= 4.0 && (at[2] - spot.pos[2]).abs() <= 1.5;
+        let on_road = ctx.call(registry, hashes::IS_POINT_ON_ROAD, &[NativeValue::Vec3(at)]);
+        // A parked car here would have the road on its left.
+        let to_road = spot.heading_deg.to_radians() + std::f32::consts::FRAC_PI_2;
+        (beside && on_road == Ok(NativeValue::Bool(false))).then_some((at, to_road))
+    })
+}
+
+/// Whether `model_hash` standing at `pos` would be hidden from the camera.
+pub(crate) fn is_hidden(ctx: GameContext, registry: &NativeRegistry, pos: [f32; 3], model_hash: u64) -> bool {
+    ctx.call(
+        registry,
+        hashes::WOULD_ENTITY_BE_OCCLUDED,
+        &[NativeValue::U64(model_hash), NativeValue::Vec3(pos)],
+    ) == Ok(NativeValue::Bool(true))
+}
+
+/// The first of `spots` clear of vehicles and off the road, with room for `half_length` to either end.
+fn first_usable(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    spots: &[RoadsideSpot],
+    half_length: f32,
+    vehicles: &NearbyVehicles,
+) -> Option<RoadsideSpot> {
+    /// Each costs several searches for somewhere to stand.
+    const MOST_TO_TRY: usize = 12;
+    let end = half_length - 0.8;
+    let has_room = |spot: &RoadsideSpot| {
+        let (sin, cos) = spot.heading_deg.to_radians().sin_cos();
+        [0.0, -end, end, -end / 2.0, end / 2.0].iter().all(|along| {
+            let point = [spot.pos[0] - sin * along, spot.pos[1] + cos * along, spot.pos[2]];
+            standing_point(ctx, registry, point).is_some_and(|safe| crate::parking::is_room_at(point, safe))
+        })
+    };
+    spots
+        .iter()
+        .copied()
+        .filter(|spot| is_clear(vehicles, spot, half_length) && is_off_road(ctx, registry, spot))
+        .take(MOST_TO_TRY)
+        .find(has_room)
+}
+
+/// The side of the road closest to `around`, for a marker: somewhere to drive to, never indoors.
+/// `None` while no road is loaded there.
+pub fn roadside_by(ctx: GameContext, registry: &NativeRegistry, around: [f32; 3]) -> Option<[f32; 3]> {
+    closest_on_level(roadside_spots(ctx, registry, around, &[20.0, 45.0]).iter().map(|spot| spot.pos), around)
+}
+
+/// Near enough to the venue that its vehicle is looked for from there.
+const MARKER_WITHIN_M: f32 = 65.0;
+
+fn closest_on_level(spots: impl Iterator<Item = [f32; 3]>, around: [f32; 3]) -> Option<[f32; 3]> {
+    let away = |at: &[f32; 3]| (at[0] - around[0]).hypot(at[1] - around[1]);
+    spots
+        .filter(|at| away(at) <= MARKER_WITHIN_M && (at[2] - around[2]).abs() <= 8.0)
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+}
+
+/// A free parking spot at the side of a road near `around`, such as a taxi stand, where
+/// `is_allowed` says so.
+pub fn find_parking_spot(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    around: [f32; 3],
+    half_length: f32,
+    vehicles: &NearbyVehicles,
+    is_allowed: impl Fn([f32; 3]) -> bool,
+) -> Option<RoadsideSpot> {
+    let mut spots = roadside_spots(ctx, registry, around, &[25.0, 50.0, 80.0]);
+    spots.retain(|spot| is_allowed(spot.pos));
+    let dist = |s: &RoadsideSpot| (s.pos[0] - around[0]).hypot(s.pos[1] - around[1]);
+    spots.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
+    first_usable(ctx, registry, &spots, half_length, vehicles)
+}
+
+/// Where to deliver `model_hash`: at the side of a quiet road about a block away, out of the
+/// player's sight if possible, else at any free roadside near the player. `facing_rad` is the
+/// player's `GET_ENTITY_HEADING`, in radians. Returns the position and the heading in degrees, or
+/// `None` rather than leave a vehicle in the middle of a road.
+pub fn find_delivery_spot(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    player_pos: [f32; 3],
+    facing_rad: f32,
+    model_hash: u64,
+    vehicles: &NearbyVehicles,
+) -> Option<([f32; 3], f32)> {
+    const HALF_LENGTH_M: f32 = 3.0;
+    let mut ranked: Vec<_> = roadside_spots(ctx, registry, player_pos, &[75.0, 100.0, 125.0])
+        .into_iter()
+        .filter_map(|s| delivery_cost(&s, player_pos, facing_rad).map(|cost| (cost, s)))
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (hidden, seen): (Vec<_>, Vec<_>) =
+        ranked.iter().map(|r| r.1).partition(|s| is_hidden(ctx, registry, s.pos, model_hash));
+    first_usable(ctx, registry, &hidden, HALF_LENGTH_M, vehicles)
+        .or_else(|| first_usable(ctx, registry, &seen, HALF_LENGTH_M, vehicles))
+        .or_else(|| {
+            // Any free roadside nearby, but not where the player is standing.
+            let dist = |s: &RoadsideSpot| (s.pos[0] - player_pos[0]).hypot(s.pos[1] - player_pos[1]);
+            let mut near = roadside_spots(ctx, registry, player_pos, &[25.0, 50.0, 80.0]);
+            near.retain(|s| dist(s) >= 15.0);
+            near.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
+            first_usable(ctx, registry, &near, HALF_LENGTH_M, vehicles)
+        })
+        .map(|spot| (spot.pos, spot.heading_deg))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
+
+    /// The way a vehicle with this heading faces.
+    fn facing(heading_deg: f32) -> [f32; 2] {
+        let h = heading_deg.to_radians();
+        [-h.sin(), h.cos()]
+    }
+
+    #[test]
+    fn a_marker_goes_to_the_closest_road_on_the_same_level() {
+        let spots = [[30.0, 0.0, 5.0], [12.0, 0.0, 25.0], [0.0, 18.0, 6.0]];
+        assert_eq!(closest_on_level(spots.into_iter(), [0.0, 0.0, 5.0]), Some([0.0, 18.0, 6.0]));
+        assert_eq!(closest_on_level([[80.0, 0.0, 5.0]].into_iter(), [0.0, 0.0, 5.0]), None);
+    }
+
+    #[test]
+    fn a_parked_vehicle_is_off_the_road_with_the_traffic_on_its_left() {
+        // A north-south road 7 m wide: the eastern kerb carries northbound traffic.
+        let east = beside_road([100.0, 50.0, 7.0], [103.5, 50.0, 7.0]).unwrap();
+        assert!(east.pos[0] > 104.0 && east.pos[0] < 105.5, "{east:?}");
+        assert_eq!(east.half_width_m, 3.5);
+        assert!(facing(east.heading_deg)[1] > 0.99, "faces north: {east:?}");
+
+        let west = beside_road([100.0, 50.0, 7.0], [96.5, 50.0, 7.0]).unwrap();
+        assert!(west.pos[0] < 96.0);
+        assert!(facing(west.heading_deg)[1] < -0.99, "faces south: {west:?}");
+    }
+
+    #[test]
+    fn an_edge_that_is_not_beside_the_road_is_rejected() {
+        assert_eq!(beside_road([0.0; 3], [0.2, 0.0, 0.0]), None);
+        assert_eq!(beside_road([500.0, 0.0, 0.0], [0.0; 3]), None);
+        assert_eq!(beside_road([0.0; 3], [f32::NAN, 0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn deliveries_go_a_block_away_to_quiet_roads_behind_the_player() {
+        let spot = |x: f32, y: f32, half_width_m: f32| RoadsideSpot { pos: [x, y, 0.0], heading_deg: 0.0, half_width_m };
+        let north = 0.0; // radians
+        let cost = |s: RoadsideSpot| delivery_cost(&s, [0.0; 3], north);
+
+        assert_eq!(cost(spot(0.0, -40.0, 4.0)), None, "too close");
+        assert_eq!(cost(spot(0.0, -200.0, 4.0)), None, "too far");
+        assert!(cost(spot(0.0, -100.0, 4.0)) < cost(spot(0.0, 100.0, 4.0)), "behind beats ahead");
+        assert!(cost(spot(0.0, -100.0, 4.0)) < cost(spot(0.0, -100.0, 14.0)), "quiet beats busy");
+        // Facing west is a heading of a quarter turn, in radians.
+        let west = std::f32::consts::FRAC_PI_2;
+        let behind = delivery_cost(&spot(100.0, 0.0, 4.0), [0.0; 3], west);
+        assert!(behind < delivery_cost(&spot(-100.0, 0.0, 4.0), [0.0; 3], west));
+    }
 
     #[test]
     fn target_storage_satisfies_vmovaps_alignment_and_offsets() {

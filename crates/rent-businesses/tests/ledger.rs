@@ -3,12 +3,14 @@ use std::collections::BTreeMap;
 use larp_native::money::MoneyJournal;
 use larp_native::save::StoryBlobLedger;
 use larp_native::ui::ModNamespace;
-use larp_rent_businesses::catalog::{Catalog, PropertyId};
+use larp_rent_businesses::catalog::PropertyId;
 use larp_rent_businesses::ledger::{Ledger, LedgerError};
+
+mod common;
 
 #[test]
 fn buy_sell_and_per_story_slot_rollback_work_transactionally() {
-    let cat = Catalog::default_leonida();
+    let cat = common::test_catalog(1);
     let prop_id = PropertyId(1);
     let price = cat.price(prop_id).unwrap();
 
@@ -55,7 +57,7 @@ fn buy_sell_and_per_story_slot_rollback_work_transactionally() {
 
 #[test]
 fn a_refused_payment_does_not_block_the_next_one() {
-    let cat = Catalog::default_leonida();
+    let cat = common::test_catalog(1);
     let id = PropertyId(1);
     let save = larp_native::save::SaveIdentity { slot: 1, generation: 1 };
     let mut journal = MoneyJournal::new(ModNamespace::RentBusinesses);

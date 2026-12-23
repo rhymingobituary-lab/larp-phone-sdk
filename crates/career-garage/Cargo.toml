@@ -15,3 +15,7 @@ larp-native = { path = "../larp-native" }
 
 [lints]
 workspace = true
+
+[features]
+# Logs which voice lines passengers and people near by say, and what they carry. For development.
+dev-log = []

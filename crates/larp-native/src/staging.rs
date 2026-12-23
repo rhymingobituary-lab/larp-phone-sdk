@@ -48,6 +48,11 @@ impl StagedVehicle {
         failed
     }
 
+    /// Whether the usual way of finding the vehicle has had long enough.
+    pub fn is_hard_to_find(&self, now_ms: i32) -> bool {
+        matches!(self, Self::Searching { since_ms, .. } if now_ms.saturating_sub(*since_ms) >= FIND_TIMEOUT_MS / 2)
+    }
+
     pub fn is_searching(&self) -> bool {
         matches!(self, Self::Searching { .. })
     }

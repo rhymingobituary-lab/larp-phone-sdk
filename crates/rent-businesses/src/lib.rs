@@ -1,11 +1,14 @@
 //! Standalone LarpCity Rent & Businesses mod (`larp_rent_businesses.dll`).
 
 pub mod address;
+#[cfg(any(windows, test))]
+mod arrival;
 pub mod catalog;
 pub mod ledger;
 pub mod map;
 pub mod phone;
 pub mod rent_clock;
+pub mod settings;
 pub mod takeover;
 
 use larp_native::money::MoneyJournal;
@@ -66,8 +69,11 @@ mod win_entry {
     use larp_native::tick::{GameContext, TickRegistration};
     use larp_native::xgamesave_hook::XGameSaveProbe;
 
+    use crate::arrival::{SaleArrival, NOTICE_DURATION};
     use crate::catalog::Point;
     use crate::ledger::LedgerError;
+    use crate::phone::PhonePage;
+    use crate::settings::{AppSettings, RECORD_NAME as SETTINGS_RECORD};
     use crate::rent_clock::{day_number, RentClock};
 
     /// How long the in-game date must stay the same before it counts. The date can briefly be wrong
@@ -80,6 +86,7 @@ mod win_entry {
         tracker: InputTracker,
         arbiter: InputArbiter,
         glass: PhoneGlassRenderer,
+        sale_arrival: SaleArrival,
         /// In-game day last seen, and since when.
         today: Option<(u32, Instant)>,
         rent_retry_at: Option<Instant>,
@@ -136,7 +143,13 @@ mod win_entry {
 
         let suspended = st.mod_state.takeovers.suspended_property();
         let mut ledger = st.mod_state.ledger.clone();
-        let payments = RentClock::advance(today, &st.mod_state.catalog, &mut ledger, suspended);
+        let payments = RentClock::advance_with_modifier(
+            today,
+            &st.mod_state.catalog,
+            &mut ledger,
+            suspended,
+            st.mod_state.phone.settings.rent_modifier,
+        );
         let total: u64 = payments.iter().map(|p| p.amount).sum();
         if total > 0 {
             if rt.bank.and_then(|b| unsafe { b.apply_bank_delta(total as i64) }).is_none() {
@@ -190,7 +203,10 @@ mod win_entry {
 
         let ped_handle = match ctx.call(&rt.registry, hashes::PLAYER_PED_ID, &[]) {
             Ok(NativeValue::Handle(h)) if h.is_valid() => h,
-            _ => return,
+            _ => {
+                st.sale_arrival = SaleArrival::default();
+                return;
+            }
         };
         let player_pos = match ctx.call(
             &rt.registry,
@@ -198,7 +214,10 @@ mod win_entry {
             &[NativeValue::Handle(ped_handle), NativeValue::Bool(true)],
         ) {
             Ok(NativeValue::Vec3([x, y, z])) => Point::new(x, y, z),
-            _ => return,
+            _ => {
+                st.sale_arrival = SaleArrival::default();
+                return;
+            }
         };
         let in_world = player_pos.x.abs() > 0.01 || player_pos.y.abs() > 0.01 || player_pos.z.abs() > 0.01;
 
@@ -256,18 +275,70 @@ mod win_entry {
 
         let mut just_launched = false;
         if let Some(np) = rt.native_phone {
-            if st.mod_state.phone.open && !np.is_phone_open() {
-                let LiveState { mod_state, arbiter, .. } = &mut *st;
+            let now = Instant::now();
+            let phone_open = np.is_phone_open();
+            let app_open = np.is_app_open();
+            let on_foot = in_world && is_playing && !mission_active && matches!(
+                ctx.call(
+                    &rt.registry,
+                    hashes::GET_VEHICLE_PED_IS_IN,
+                    &[NativeValue::Handle(ped_handle), NativeValue::Bool(false)],
+                ),
+                Ok(NativeValue::Handle(handle)) if !handle.is_valid()
+            );
+            let LiveState { mod_state, sale_arrival, arbiter, glass, .. } = &mut *st;
+            let can_use_shortcut = on_foot && !app_open && arbiter.focused().is_none();
+            if !can_use_shortcut {
+                sale_arrival.cancel_shortcut();
+            }
+            if let Some(id) = sale_arrival.observe(
+                &mod_state.catalog,
+                &mod_state.ledger,
+                player_pos,
+                can_use_shortcut && !phone_open && rt.notifier.is_some(),
+            ) {
+                if let (Some(n), Some(entry)) = (rt.notifier, mod_state.catalog.get_listing(id)) {
+                    // Put the venue name in the title so the instruction can fit the stock card.
+                    let posted = unsafe {
+                        n.post_mobile_card(
+                            &entry.name,
+                            "For sale! Press Up Arrow for details.",
+                            NOTICE_DURATION.as_secs_f32(),
+                        )
+                    };
+                    if posted {
+                        sale_arrival.notice_posted(now);
+                        rt.logger.info(&format!("arrived at sale listing #{} ({})", id.0, entry.name));
+                    }
+                }
+            }
+            // Up retains its stock phone-open action. Wait for the handset before taking focus.
+            if can_use_shortcut && input.edge(KeyCode::Up).just_pressed {
+                sale_arrival.accept_notice(now);
+            }
+
+            if mod_state.phone.open && !phone_open {
                 mod_state.phone.close(arbiter);
                 np.set_app_open(ModNamespace::RentBusinesses, false);
             } else if np.poll_launch(ModNamespace::RentBusinesses) {
-                let LiveState { mod_state, arbiter, glass, .. } = &mut *st;
+                sale_arrival.cancel_shortcut();
                 if mod_state.phone.open(arbiter) {
                     np.set_app_open(ModNamespace::RentBusinesses, true);
                     glass.begin_splash();
                     just_launched = true;
                 } else {
                     np.set_app_open(ModNamespace::RentBusinesses, false);
+                }
+            } else if phone_open && can_use_shortcut {
+                if let Some(id) = sale_arrival.pending_listing(now) {
+                    sale_arrival.cancel_shortcut();
+                    if mod_state.phone.open_nearby(
+                        arbiter, &mod_state.catalog, &mod_state.ledger, player_pos, id,
+                    ) {
+                        np.set_app_open(ModNamespace::RentBusinesses, true);
+                        just_launched = true;
+                        rt.logger.info(&format!("opened Nearby from arrival notice for #{}", id.0));
+                    }
                 }
             }
         }
@@ -335,7 +406,8 @@ mod win_entry {
                         Ok(paid) => {
                             let blob = st.mod_state.ledger.encode();
                             let _ = st.store.commit(save_id, save_id, ModNamespace::RentBusinesses, &blob);
-                            post_note(&format!("Bought {} (${paid} | +${}/day)", prop.address, prop.daily_rent));
+                            let rent = st.mod_state.phone.settings.rent_modifier.apply(prop.daily_rent);
+                            post_note(&format!("Bought {} (${paid} | +${rent}/day)", prop.name));
                         }
                         Err(_) if bal.is_none() => post_note(&refusal_message(None)),
                         Err(err) => post_note(&payment_error(&err)),
@@ -361,7 +433,7 @@ mod win_entry {
                         Ok(refund) => {
                             let blob = st.mod_state.ledger.encode();
                             let _ = st.store.commit(save_id, save_id, ModNamespace::RentBusinesses, &blob);
-                            post_note(&format!("Sold {} for ${refund}", prop.address));
+                            post_note(&format!("Sold {} for ${refund}", prop.name));
                         }
                         Err(_) if bal.is_none() => post_note(&refusal_message(None)),
                         Err(err) => post_note(&payment_error(&err)),
@@ -374,11 +446,30 @@ mod win_entry {
                     &rt.registry,
                     [target.x, target.y, target.z],
                 );
-                post_note(&format!(
-                    "{} waypoint to property #{}",
-                    if ok { "Set map" } else { "Queued" },
-                    property_id.0
-                ));
+                if let Some(entry) = st.mod_state.catalog.get_listing(property_id) {
+                    let status = if ok { "Waypoint set" } else { "Waypoint queued" };
+                    post_note(&format!("{status} for {}", entry.name));
+                }
+            }
+            crate::phone::PhoneAction::SettingsChanged { previous } => {
+                let settings = st.mod_state.phone.settings;
+                match st.store.commit_named(
+                    save_id,
+                    save_id,
+                    ModNamespace::RentBusinesses,
+                    SETTINGS_RECORD,
+                    &settings.encode(),
+                ) {
+                    Ok(()) => {
+                        st.mod_state.takeovers.set_settings(settings.raids);
+                        rt.logger.info(&format!("saved BuckMe settings: {settings:?}"));
+                    }
+                    Err(err) => {
+                        st.mod_state.phone.settings = previous;
+                        rt.logger.warn(&format!("BuckMe settings write failed: {err:?}"));
+                        post_note("Could not save settings.");
+                    }
+                }
             }
             crate::phone::PhoneAction::None | crate::phone::PhoneAction::Closed => {}
         }
@@ -390,12 +481,8 @@ mod win_entry {
                     .bank
                     .and_then(|b| unsafe { b.read_total_money() })
                     .unwrap_or(0);
-                let active_tab = match st.mod_state.phone.page {
-                    crate::phone::PhonePage::Mine => 0,
-                    crate::phone::PhonePage::Here => 1,
-                    crate::phone::PhonePage::ForSale => 2,
-                };
-                let tabs = vec!["Mine".into(), "Here".into(), "For Sale".into()];
+                let active_tab = st.mod_state.phone.page.index();
+                let tabs = PhonePage::ALL.iter().map(|page| page.caption().to_string()).collect();
                 let snap = PhoneScreenSnapshot::from_ui_panel(panel, clock, bal, tabs, active_tab);
                 st.glass.publish(np, ModNamespace::RentBusinesses, Some(snap));
             } else {
@@ -412,6 +499,11 @@ mod win_entry {
             image.base().as_ptr() as usize,
             image.size_of_image()
         ));
+        let mut mod_state = RentMod::new();
+        if mod_state.catalog.is_empty() {
+            logger.warn("no business listings embedded; rebuild with LARP_RENT_CATALOG_SOURCE");
+            return;
+        }
         let Ok(registry) = NativeRegistry::bind_from_image(&image, DEALERSHIP_SLICE_NATIVES) else {
             logger.warn("native prologue bind failed; remaining inactive");
             return;
@@ -449,13 +541,24 @@ mod win_entry {
             .join("larp")
             .join("sandbox-saves");
         let store = larp_native::save::SidecarStore::new(store_root);
-        let mut mod_state = RentMod::new();
         let save_id = SaveIdentity { slot: 1, generation: 1 };
         if let Ok(Some(blob)) = store.load(save_id, ModNamespace::RentBusinesses) {
             if let Ok(loaded) = crate::ledger::Ledger::decode(&blob) {
                 logger.info(&format!("restored {} owned properties from sidecar", loaded.owned_list().len()));
+                mod_state.catalog.restore_legacy_owned(&loaded.owned_ids());
                 mod_state.ledger = loaded;
             }
+        }
+        match store.load_named(save_id, ModNamespace::RentBusinesses, SETTINGS_RECORD) {
+            Ok(Some(bytes)) => match AppSettings::decode(&bytes) {
+                Some(settings) => {
+                    mod_state.phone.settings = settings;
+                    mod_state.takeovers.set_settings(settings.raids);
+                }
+                None => logger.warn("invalid BuckMe settings record; using defaults"),
+            },
+            Ok(None) => {}
+            Err(err) => logger.warn(&format!("BuckMe settings read failed: {err:?}")),
         }
         let _ = LIVE_RUNTIME.set(LiveRuntime {
             registry,
@@ -469,6 +572,7 @@ mod win_entry {
                 tracker: InputTracker::new(),
                 arbiter: InputArbiter::new(),
                 glass: PhoneGlassRenderer::new(),
+                sale_arrival: SaleArrival::default(),
                 today: None,
                 rent_retry_at: None,
                 save_name: None,
