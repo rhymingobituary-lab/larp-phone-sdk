@@ -12,6 +12,13 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
 
 <table>
   <tr>
+    <td align="center"><a href="docs/images/luser-app-taxi.jpg"><img src="docs/images/luser-app-taxi.jpg" alt="The Lüser app on the in-game phone: black, with the headline Go nowhere and a button to start driving" width="420" /></a><br>Lüser: go nowhere</td>
+    <td align="center"><a href="docs/images/luser-app-eats.jpg"><img src="docs/images/luser-app-eats.jpg" alt="The Lüser Eats tab: green, with the headline Cold food near you and a button to start delivering" width="420" /></a><br>Lüser Eats: cold food near you</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
     <td align="center"><a href="docs/images/luser-taxi-ride.jpg"><img src="docs/images/luser-taxi-ride.jpg" alt="Driving a white taxi with a passenger in the back, the drop-off and its distance on the compass" width="420" /></a><br>A fare in the back, 0.68 miles to go</td>
     <td align="center"><a href="docs/images/luser-taxi-parked.jpg"><img src="docs/images/luser-taxi-parked.jpg" alt="The taxi waiting in a marked bay between two parked cars" width="420" /></a><br>Your cab, in a real parking space</td>
   </tr>
@@ -116,7 +123,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times; mail, truck and car delivery, rent and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
-> **Windows and Linux:** these are ordinary Windows x64 DLLs that need nothing installed besides LarpCity. So far they have only been played on Linux, through Proton. They are expected to work on Windows as well, but nobody has confirmed that yet: please open an issue with what you find, and the `.log` files from `%LOCALAPPDATA%\larp\sandbox-logs`.
+> **Windows and Linux:** these are ordinary Windows x64 DLLs that need nothing installed besides LarpCity. So far they have only been played on Linux, through Proton. The phone apps use Windows fonts, so their text looks different there from these screenshots. They are expected to work on Windows as well, but nobody has confirmed that yet: please open an issue with what you find, and the `.log` files from `%LOCALAPPDATA%\larp\sandbox-logs`.
 
 ### Lüser
 
