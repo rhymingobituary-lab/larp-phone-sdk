@@ -8,6 +8,25 @@ No floating 2D windows. No VISE or VIper runtime required. Zero external Cargo d
 
 Screenshots from the current LarpCity test build. Select an image to open it at full size.
 
+### Lüser
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/luser-taxi-ride.jpg"><img src="docs/images/luser-taxi-ride.jpg" alt="Driving a white taxi with a passenger in the back, the drop-off and its distance on the compass" width="420" /></a><br>A fare in the back, 0.68 miles to go</td>
+    <td align="center"><a href="docs/images/luser-taxi-parked.jpg"><img src="docs/images/luser-taxi-parked.jpg" alt="The taxi waiting in a marked bay between two parked cars" width="420" /></a><br>Your cab, in a real parking space</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/luser-eats-carry.jpg"><img src="docs/images/luser-eats-carry.jpg" alt="Carrying a paper bag of food out of Taco Bomb by hand" width="280" /></a><br>Lüser Eats: carried out by hand</td>
+    <td align="center"><a href="docs/images/luser-eats-scooter.jpg"><img src="docs/images/luser-eats-scooter.jpg" alt="A scooter with a top box parked outside the restaurant door" width="280" /></a><br>The company scooter</td>
+    <td align="center"><a href="docs/images/luser-taxi-cabaret.jpg"><img src="docs/images/luser-taxi-cabaret.jpg" alt="The taxi parked outside a cabaret at night" width="280" /></a><br>Night shift</td>
+  </tr>
+</table>
+
+### Phone apps
+
 <table>
   <tr>
     <td align="center"><a href="docs/images/phone-home-page-1.jpg"><img src="docs/images/phone-home-page-1.jpg" alt="The 3D phone home screen with stock apps, WageSlave and BuckMe Foreclosures" width="420" /></a><br>Phone home · Page 1</td>
@@ -17,7 +36,7 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
 
 <table>
   <tr>
-    <td align="center"><a href="docs/images/wageslave-jobs.jpg"><img src="docs/images/wageslave-jobs.jpg" alt="WageSlave listing taxi, food, mail, truck and car delivery jobs" width="420" /></a><br>WageSlave · Jobs</td>
+    <td align="center"><a href="docs/images/wageslave-jobs.jpg"><img src="docs/images/wageslave-jobs.jpg" alt="WageSlave listing taxi, food, mail, truck and car delivery jobs" width="420" /></a><br>WageSlave · Jobs (before taxi and food moved to Lüser)</td>
     <td align="center"><a href="docs/images/leonida-super-autos-catalog.jpg"><img src="docs/images/leonida-super-autos-catalog.jpg" alt="Leonida Super Autos browsing the car catalog" width="420" /></a><br>Leonida Super Autos · Catalog</td>
   </tr>
 </table>
@@ -29,6 +48,18 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
     <td align="center"><a href="docs/images/h4x0rsrus-police.jpg"><img src="docs/images/h4x0rsrus-police.jpg" alt="H4x0rsRus Police tab with wanted level options" width="280" /></a><br>H4x0rsRus · Police</td>
   </tr>
 </table>
+
+<details>
+<summary>Outtakes</summary>
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/outtake-32-bikes.jpg"><img src="docs/images/outtake-32-bikes.jpg" alt="Two long rows of 32 dirt bikes filling a road" width="420" /></a><br>Looking for the right delivery bike. These were all the same one</td>
+    <td align="center"><a href="docs/images/outtake-boat.jpg"><img src="docs/images/outtake-boat.jpg" alt="A speedboat lying across the road behind a row of motorcycles" width="420" /></a><br>The list of motorcycles had a speedboat in it</td>
+  </tr>
+</table>
+
+</details>
 
 <details>
 <summary>Earlier screenshots</summary>
