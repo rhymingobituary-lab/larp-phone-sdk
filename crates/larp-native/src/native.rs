@@ -64,6 +64,7 @@ pub mod hashes {
     pub const GET_CLOCK_MONTH: u64 = 0x8615_4E53_D2BB_1703;
     pub const GET_CLOCK_YEAR: u64 = 0x73B5_B745_1EC9_235D;
     pub const GET_PED_NEARBY_PEDS: u64 = 0x8173_B594_DC07_0A03;
+    pub const GET_INTERIOR_AT_COORDS: u64 = 0xA3B9_6F8F_322C_9361;
     pub const GET_INTERIOR_FROM_ENTITY: u64 = 0xA89B_909E_4BE8_9767;
     /// Next to `SET_ENTITY_VISIBLE`; VISE calls both for people it has just made.
     pub const SET_ENTITY_VISIBLE_REAL: u64 = 0x7CD0_27BC_1586_0A21;
@@ -642,6 +643,14 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79],
         arg_slots: 1, // pointer to a 16-byte Handle
         return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::GET_INTERIOR_AT_COORDS,
+        name: "INTERIOR::GET_INTERIOR_AT_COORDS",
+        rva: 0x03E8_5D40,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x3B, 0x48],
+        arg_slots: 2, // Vec3; answers 0 where there is none
+        return_kind: ReturnKind::Int,
     },
     NativeSpec {
         hash: hashes::GET_INTERIOR_FROM_ENTITY,

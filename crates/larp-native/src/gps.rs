@@ -506,13 +506,28 @@ fn is_off_road(ctx: GameContext, registry: &NativeRegistry, spot: &RoadsideSpot)
 /// A point a pedestrian can stand on near `pos`, if there is one within a few metres. Also tells
 /// open ground from the inside of a wall.
 pub fn standing_point(ctx: GameContext, registry: &NativeRegistry, pos: [f32; 3]) -> Option<[f32; 3]> {
+    safe_point(ctx, registry, pos, false)
+}
+
+/// Whether a pavement runs beside `pos`, as it does along a road and not down the middle of one.
+pub fn is_beside_pavement(ctx: GameContext, registry: &NativeRegistry, pos: [f32; 3]) -> bool {
+    const BESIDE_M: f32 = 4.0;
+    safe_point(ctx, registry, pos, true).is_some_and(|at| (at[0] - pos[0]).hypot(at[1] - pos[1]) <= BESIDE_M)
+}
+
+fn safe_point(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    pos: [f32; 3],
+    on_pavement: bool,
+) -> Option<[f32; 3]> {
     let mut out = AlignedVec4::default();
     let found = ctx.call(
         registry,
         hashes::GET_SAFE_COORD_FOR_PED,
         &[
             NativeValue::Vec3(pos),
-            NativeValue::Bool(false),
+            NativeValue::Bool(on_pavement),
             NativeValue::U64(&raw mut out as u64),
             NativeValue::Int(0),
         ],

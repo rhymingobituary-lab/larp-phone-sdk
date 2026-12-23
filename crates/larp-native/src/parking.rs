@@ -275,6 +275,8 @@ pub struct JobSearch {
     /// How high what was met in the first gap that is not flat is.
     pub raised: Option<f32>,
     pub nearest: Option<Space>,
+    /// Whether the roadside it settled for has a pavement beside it.
+    pub beside_pavement: Option<bool>,
 }
 
 /// Where to stage a work vehicle near `venue`: a free parking space, or in the end the side of a
@@ -299,10 +301,17 @@ pub fn for_job(
         return Err(NoPlace::StillLooking);
     }
     let (vehicles, _) = all_vehicles(ctx, registry, parking);
-    crate::gps::find_parking_spot(ctx, registry, venue, half_length, &vehicles, |at| {
-        let is_outside = parking.is_none_or(|parking| has_open_sky(ctx, &parking.natives, at));
-        is_outside && !is_in_roadworks(at)
-    })
+    // A road closed for works is no road to the game, so its middle passes for a roadside. A real
+    // one mostly has a pavement beside it: only without any will another do, as out in the country.
+    let find = |needs_pavement: bool| {
+        crate::gps::find_parking_spot(ctx, registry, venue, half_length, &vehicles, |at| {
+            parking.is_none_or(|parking| has_open_sky(ctx, &parking.natives, at))
+                && (!needs_pavement || crate::gps::is_beside_pavement(ctx, registry, at))
+        })
+    };
+    let beside_pavement = find(true);
+    search.beside_pavement = Some(beside_pavement.is_some());
+    beside_pavement.or_else(|| find(false))
     .map(|spot| VehiclePlacement::at_roadside(spot.pos, spot.heading_deg, half_length))
     .ok_or(NoPlace::NothingFree)
 }
@@ -347,14 +356,6 @@ fn gaps_between(a: Standing, b: Standing, half_length: f32) -> impl Iterator<Ite
         heading_rad: a.heading_rad,
         half_length,
     })
-}
-
-/// Closed-off roads the game does not count as roads, so that their middle looks like a verge: where
-/// they are and how far they go. By Taco Bomb in Port Gellhorn, from the places jobs left cars.
-const ROADWORKS: [([f32; 2], f32); 1] = [([-5295.0, 3511.0], 34.0)];
-
-fn is_in_roadworks(at: [f32; 3]) -> bool {
-    ROADWORKS.iter().any(|&([x, y], radius)| (at[0] - x).hypot(at[1] - y) <= radius)
 }
 
 /// Whether the ground at `z` is what a vehicle whose middle is at `middle` stands on. That is well
@@ -595,7 +596,7 @@ fn find_bay(
     let spaces = spaces.map_or(Err("list not found"), |list| list.all());
     search.loaded = Some(spaces.as_ref().map(Vec::len).map_err(|&why| why));
     let mut spaces = spaces.unwrap_or_default();
-    spaces.retain(|space| distance(space.pos, around) <= radius && !is_in_roadworks(space.pos));
+    spaces.retain(|space| distance(space.pos, around) <= radius);
     spaces.sort_by(|a, b| distance(a.pos, around).total_cmp(&distance(b.pos, around)));
     search.own_spaces = spaces.len();
     search.nearest = spaces.first().copied();
@@ -620,12 +621,12 @@ fn find_bay(
     }
     // Cars waiting side by side on a road make no row to park in.
     let mut parked = standing.unwrap_or_default();
-    parked.retain(|car| distance(car.pos, around) <= radius && !is_in_roadworks(car.pos) && is_off_road(car.pos));
+    parked.retain(|car| distance(car.pos, around) <= radius && is_off_road(car.pos));
     search.gaps = 0;
     search.raised = None;
     for (i, &a) in parked.iter().enumerate() {
         for gap in parked[i + 1..].iter().flat_map(|&b| gaps_between(a, b, half_length)) {
-            if distance(gap.pos, player) >= min_player_distance && !is_in_roadworks(gap.pos) && is_off_road(gap.pos) {
+            if distance(gap.pos, player) >= min_player_distance && is_off_road(gap.pos) {
                 search.gaps += 1;
                 candidates.push((cost(gap.pos), gap, false));
             }
@@ -807,14 +808,4 @@ mod tests {
         assert!(is_floor_of(65.2, 64.6) && is_floor_of(65.2, 63.8), "a saloon and a big pickup");
         assert!(!is_floor_of(65.2, 61.5) && !is_floor_of(65.2, 68.5), "another storey, an awning");
     }
-
-    #[test]
-    fn nothing_is_left_in_the_roadworks_by_taco_bomb() {
-        for left_on_the_road in [[-5280.7, 3494.9, 65.2], [-5310.0, 3527.6, 65.0], [-5308.8, 3534.7, 65.1], [-5281.4, 3486.7, 65.2]] {
-            assert!(is_in_roadworks(left_on_the_road));
-        }
-        // Neither the restaurant's nor the petrol station's own ground.
-        assert!(!is_in_roadworks([-5248.1, 3513.3, 65.2]) && !is_in_roadworks([-5294.7, 3565.4, 65.9]));
-    }
-
 }

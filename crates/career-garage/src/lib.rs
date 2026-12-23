@@ -11,6 +11,7 @@ pub mod pay;
 pub mod progress;
 pub mod reactions;
 pub mod shift;
+pub mod inside;
 pub mod venues;
 
 
@@ -226,6 +227,8 @@ mod win_entry {
         /// without a till because of that.
         near_food_since_ms: Option<i32>,
         skip_till: bool,
+        inside: crate::inside::InsideWatch,
+        next_inside_look_ms: i32,
         prop: CarriedProp,
     }
 
@@ -642,6 +645,18 @@ mod win_entry {
         Some(spot)
     }
 
+    /// Whether there is an inside at or around `place`, or None if the game cannot be asked.
+    fn has_inside(ctx: GameContext, rt: &LiveRuntime, place: [f32; 3]) -> Option<bool> {
+        for at in crate::inside::points_around(place) {
+            match ctx.call(&rt.registry, hashes::GET_INTERIOR_AT_COORDS, &[NativeValue::Vec3(at)]) {
+                Ok(NativeValue::Int(0)) => {}
+                Ok(NativeValue::Int(_)) => return Some(true),
+                _ => return None,
+            }
+        }
+        Some(false)
+    }
+
     /// Where the food waits. Settled when the player walks in, as only then is the inside sure to
     /// be there: before the nearest till, on the side they came from, or else a few steps on. For a
     /// place nobody can go into, somewhere outside it.
@@ -657,8 +672,15 @@ mod win_entry {
             food.outside_since_ms = None;
             return None;
         }
-        // Nobody is kept waiting at a door that is known to stay shut.
-        food.skip_till |= !crate::venues::can_go_inside(venue);
+        // Nobody is kept waiting where there is no inside.
+        if !food.skip_till && seen.now_ms >= food.next_inside_look_ms {
+            food.next_inside_look_ms = seen.now_ms.saturating_add(crate::inside::LOOK_EVERY_MS);
+            let found = has_inside(ctx, rt, venue);
+            if food.inside.is_outdoors(found, away, seen.now_ms) {
+                rt.logger.info(&format!("no inside around {venue:.1?}: food outside"));
+                food.skip_till = true;
+            }
+        }
         if food.skip_till {
             return find_spot(ctx, rt, food, venue, seen);
         }
@@ -1466,10 +1488,11 @@ mod win_entry {
                                 preset_hash: None,
                             });
                             rt.logger.info(&format!(
-                                "staging {} at {} pos={:.1?} hdg={:.0} parking_bay={} ({:.0}m away; {:?}; spaces loaded {:?}, {} in reach, nearest {:.1?}; gaps {}, raised {:?}, vehicles {:?})",
+                                "staging {} at {} pos={:.1?} hdg={:.0} parking_bay={} ({:.0}m away; {:?}; spaces loaded {:?}, {} in reach, nearest {:.1?}; gaps {}, raised {:?}, vehicles {:?}, roadside beside a pavement {:?})",
                                 vs.spec.display_name, vs.venue.name, placement.pos, placement.heading_deg,
                                 placement.is_parking_bay(), dist2d, vs.parking_search.rejected,
                                 vs.parking_search.loaded, vs.parking_search.own_spaces, vs.parking_search.nearest, vs.parking_search.gaps, vs.parking_search.raised, vs.parking_search.vehicles,
+                                vs.parking_search.beside_pavement,
                             ));
                         }
 

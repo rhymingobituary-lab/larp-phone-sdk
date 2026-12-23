@@ -26,15 +26,6 @@ pub struct JobVenue {
     pub pos: Point,
 }
 
-/// Restaurants without a way in, as seen in game.
-const NO_WAY_IN: [&str; 1] = ["Po' Co Po'Boys"];
-
-/// Whether the restaurant at `pos` may have an inside to collect the food in. The rest are tried.
-pub fn can_go_inside(pos: [f32; 3]) -> bool {
-    let is_there = |venue: &&JobVenue| (venue.pos.x - pos[0]).hypot(venue.pos.y - pos[1]) <= 3.0;
-    FOOD_VENUES.iter().find(is_there).is_none_or(|venue| !NO_WAY_IN.contains(&venue.name))
-}
-
 impl JobVehicleSpec {
     /// Whether it is got on rather than in: only the food bike, not its spare.
     pub fn is_bike(&self) -> bool {
@@ -296,17 +287,6 @@ pub fn nearest_venue(job: JobKind, player_pos: [f32; 3]) -> JobVenue {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn food_is_put_out_at_once_where_there_is_no_way_in() {
-        let at = |name: &str| {
-            let pos = FOOD_VENUES.iter().find(|venue| venue.name == name).unwrap().pos;
-            [pos.x, pos.y, pos.z]
-        };
-        assert!(!can_go_inside(at("Po' Co Po'Boys")));
-        assert!(can_go_inside(at("Taco Bomb Gellhorn")));
-        assert!(NO_WAY_IN.iter().all(|name| FOOD_VENUES.iter().any(|venue| venue.name == *name)));
-    }
 
     #[test]
     fn nearest_venue_picks_closest_real_leonida_poi_for_every_job() {

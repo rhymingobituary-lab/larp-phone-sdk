@@ -388,6 +388,7 @@ mod win_entry {
     /// Boats and aircraft can take the game a good while to load.
     const SPAWN_TIMEOUT_MS: i32 = 45_000;
     const DELIVERY_STAGE_RADIUS_M: f32 = 95.0;
+    const PARKING_LOOK_EVERY_MS: i32 = 500;
 
     struct PendingVehicleSpawn {
         model_hash: u64,
@@ -402,6 +403,8 @@ mod win_entry {
         pos: [f32; 3],
         heading: f32,
         spawn_queued: bool,
+        search: parking::JobSearch,
+        next_look_ms: i32,
         vehicle: StagedVehicle,
     }
 
@@ -673,24 +676,36 @@ mod win_entry {
             let mut snap_blip_to: Option<[f32; 3]> = None;
             let mut boarded = false;
             let mut lost = false;
+            let mut no_place = false;
             if let Some(ref mut ds) = st.delivery_stage {
                 let dx = player_pos.x - ds.pos[0];
                 let dy = player_pos.y - ds.pos[1];
                 let dist2d = (dx * dx + dy * dy).sqrt();
 
-                if !ds.spawn_queued && dist2d <= DELIVERY_STAGE_RADIUS_M {
-                    ds.spawn_queued = true;
-                    spawn_now = Some(PendingVehicleSpawn {
-                        model_hash: ds.model_hash,
-                        placement: VehiclePlacement::fixed(
-                            [ds.pos[0], ds.pos[1], ds.pos[2] + 0.5], ds.heading,
-                        ),
-                        deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
-                    });
-                    rt.logger.info(&format!(
-                        "staging purchased {} at {} ({:.0}m away)",
-                        ds.display_name, ds.dealer_name, dist2d
-                    ));
+                if !ds.spawn_queued && dist2d <= DELIVERY_STAGE_RADIUS_M && now_ms >= ds.next_look_ms {
+                    ds.next_look_ms = now_ms.saturating_add(PARKING_LOOK_EVERY_MS);
+                    // Somewhere to park by the showroom, found the way the jobs find theirs.
+                    match parking::for_job(
+                        ctx, &rt.registry, rt.parking.as_ref(), ds.pos, player_coords, 3.0, &mut ds.search, now_ms,
+                    ) {
+                        Ok(placement) => {
+                            ds.spawn_queued = true;
+                            ds.pos = placement.pos;
+                            ds.heading = placement.heading_deg;
+                            snap_blip_to = Some(placement.pos);
+                            spawn_now = Some(PendingVehicleSpawn {
+                                model_hash: ds.model_hash,
+                                placement,
+                                deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
+                            });
+                            rt.logger.info(&format!(
+                                "staging purchased {} at {} ({:.0}m away) at {:.1?} parking_bay={}",
+                                ds.display_name, ds.dealer_name, dist2d, placement.pos, placement.is_parking_bay()
+                            ));
+                        }
+                        Err(parking::NoPlace::StillLooking) => {}
+                        Err(parking::NoPlace::NothingFree) => no_place = true,
+                    }
                 }
 
                 if ds.vehicle.is_searching() {
@@ -725,6 +740,9 @@ mod win_entry {
                         ) == Ok(NativeValue::Handle(veh));
                 }
                 lost = ds.vehicle == StagedVehicle::Lost;
+            }
+            if no_place && end_delivery(&mut st).is_some() {
+                send_notice(rt, &mut st, NO_PARKING.into());
             }
             if let Some(req) = spawn_now {
                 st.pending_spawn = Some(req);
@@ -1114,6 +1132,8 @@ mod win_entry {
                                     pos: spot,
                                     heading: placement.heading_deg,
                                     spawn_queued: true,
+                                    search: parking::JobSearch::default(),
+                                    next_look_ms: 0,
                                     vehicle: StagedVehicle::default(),
                                 });
                                 st.pending_spawn = Some(PendingVehicleSpawn {
@@ -1285,6 +1305,8 @@ mod win_entry {
                             pos: spot,
                             heading: placement.heading_deg,
                             spawn_queued: true,
+                            search: parking::JobSearch::default(),
+                            next_look_ms: 0,
                             vehicle: StagedVehicle::default(),
                         });
                         st.pending_spawn = Some(PendingVehicleSpawn {
@@ -1313,7 +1335,6 @@ mod win_entry {
                     let dx = player_pos.x - dpos[0];
                     let dy = player_pos.y - dpos[1];
                     let dist2d = (dx * dx + dy * dy).sqrt();
-                    let spawn_immediately = dist2d <= DELIVERY_STAGE_RADIUS_M;
                     st.pending_delivery_blip = Some(dpos);
                     st.delivery_stage = Some(DeliveryStage {
                         model_hash: delivery.model_hash,
@@ -1321,18 +1342,12 @@ mod win_entry {
                         dealer_name: delivery.dealer_name.to_string(),
                         pos: dpos,
                         heading: delivery.spawn_heading,
-                        spawn_queued: spawn_immediately,
+                        spawn_queued: false,
+                        search: parking::JobSearch::default(),
+                        next_look_ms: 0,
                         vehicle: StagedVehicle::default(),
                     });
-                    if spawn_immediately {
-                        st.pending_spawn = Some(PendingVehicleSpawn {
-                            model_hash: delivery.model_hash,
-                            placement: VehiclePlacement::fixed(
-                                [dpos[0], dpos[1], dpos[2] + 0.5], delivery.spawn_heading,
-                            ),
-                            deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
-                        });
-                    } else {
+                    if dist2d > DELIVERY_STAGE_RADIUS_M {
                         let wp_ok = larp_native::gps::set_player_waypoint(ctx, &rt.registry, dpos);
                         rt.logger.info(&format!(
                             "deferred showroom pickup of {} (${}, -$1k) at {} ({:.0}m away, waypoint_ok={})",
