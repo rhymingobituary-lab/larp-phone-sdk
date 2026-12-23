@@ -27,7 +27,7 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
 <table>
   <tr>
     <td align="center"><a href="docs/images/luser-eats-carry.jpg"><img src="docs/images/luser-eats-carry.jpg" alt="Carrying a paper bag of food out of Taco Bomb by hand" width="280" /></a><br>Lüser Eats: carried out by hand</td>
-    <td align="center"><a href="docs/images/luser-eats-scooter.jpg"><img src="docs/images/luser-eats-scooter.jpg" alt="A scooter with a top box parked outside the restaurant door" width="280" /></a><br>The company scooter</td>
+    <td align="center"><a href="docs/images/luser-eats-scooter.jpg"><img src="docs/images/luser-eats-scooter.jpg" alt="Looking out of the restaurant door at the scooter, which has a top box" width="280" /></a><br>The company scooter</td>
     <td align="center"><a href="docs/images/luser-taxi-cabaret.jpg"><img src="docs/images/luser-taxi-cabaret.jpg" alt="The taxi parked outside a cabaret at night" width="280" /></a><br>Night shift</td>
   </tr>
 </table>
