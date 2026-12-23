@@ -156,6 +156,24 @@ It does what a hacker could do, and no more: it changes what is on record, not w
 - **Never wanted** keeps doing that for you, whenever the police have something on you.
 - **People still see you.** Witnesses can report you and you may hear it on the police radio, officers who can see you may spot you again, and gangs don't care about police records.
 
+## Troubleshooting
+
+Leonida is big, and these mods have only been played in a small part of it. They work out for themselves where to park, whether a restaurant has an inside and which vehicles your game has, so there will be places where they get it wrong. **If something looks off, please [open an issue](https://github.com/rhymingobituary-lab/larp-phone-sdk/issues)**, for example when:
+
+- a car, boat or aircraft turns up on the road, in a wall, underwater or not at all
+- the food or your passenger can't be reached
+- a marker is somewhere you can't get to
+- something you bought never arrives, or you are paid the wrong amount
+
+**What helps to fix it**
+
+1. **Where you were:** the name of the place on the job or a screenshot of the map.
+2. **What happened,** and what you expected. A screenshot helps a lot.
+3. **The log of that mod,** saved right after it happened. It says what the mod was looking for and why it chose what it did.
+4. **Your setup:** Windows or Linux, and any other mods you use.
+
+The logs are text files in `%LOCALAPPDATA%\larp\sandbox-logs`. On Linux, that is `drive_c/users/steamuser/AppData/Local/larp/sandbox-logs` inside the game's Proton prefix. WageSlave and Lüser write `career_garage.log`, Leonida Super Autos `walkin_dealers.log`, and the other mods a file of their own name. They hold what the mods did and where in the game you were. Have a look through before you post one.
+
 ---
 
 ## For Mod Authors: `larp-phone-sdk` (ABI v1)
