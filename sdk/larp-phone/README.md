@@ -4,7 +4,7 @@ Build native apps that live **directly inside Jason/Lucia's 3D smartphone** in G
 
 Zero floating 2D windows, zero VISE dependency, zero link-time `.lib` required, and full multi-mod coexistence.
 
-> **Not yet tried in game** through `larp_phone_host.dll`. See the main [readme](../../README.md#for-mod-authors-larp-phone-sdk-abi-v1).
+> **Early:** tried in game once, with the Coffee Club example on Linux. The main [readme](../../README.md#for-mod-authors-larp-phone-sdk-abi-v1) says what has and has not been tried.
 
 ## Package Layout
 

@@ -189,7 +189,7 @@ The logs are text files in `%LOCALAPPDATA%\larp\sandbox-logs`. On Linux, that is
 
 ## For Mod Authors: `larp-phone-sdk` (ABI v1)
 
-> **Not yet tried in game.** The phone itself works in game, through our own apps, which are built into it. `larp_phone_host.dll`, the way in for other mods, and everything below it has so far only passed tests off the game and been built for Windows. Expect to find problems, and please report them.
+> **Tried in game once** (GTA VI `1.0.2.1`, Linux through Proton) with the Coffee Club example: it appeared on the phone, opened, took button presses, charged and paid BuckMe, posted a card after each coffee and wrote its saved record. **Not yet tried in game:** a card without money, reading a record back after a restart, money being held back during story missions, presses while the game is paused, the C example, and Windows. Expect to find problems, and please report them.
 
 Drop `larp_phone_host.dll` into `Larp/mods/` alongside your own C, C++, or Rust mod DLL. Up to **32 simultaneous apps** (yours + any other installed mods) automatically share one hook set and paginate across the real 3D smartphone.
 
