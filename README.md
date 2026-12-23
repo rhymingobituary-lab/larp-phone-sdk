@@ -134,6 +134,8 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 | `larp_police_response.dll` | *(Automatic)* | Holds police back (360s by default) when a free-roam crime starts among known gang members; never during missions or from 4 wanted stars up | [Police Response Time](https://github.com/viper-mods/mod-police-response-time) by **viper-mods** (GPL-3.0+) |
 | `larp_h4x0rsrus.dll` | **H4x0rsRus** *(Optional)* | Black-and-green `>_` terminal sandbox app: **Banks** (*"H4ck the banks!"* `+$10k/$50k/$100k/$1M` to BuckMe Bank only), **HAARP** (*"H4ck the planet!"* weather control), **Police** (*"H4ck the Police!"* clear / Never Wanted) | Original (`rhymingobituary-lab`) |
 
+**Needs LarpCity:** built and tested against LarpCity `1.4-rc.2` and `1.4-rc.3`, with GTA VI `1.0.2.1`. It may be compatible with other Larp forks.
+
 ### Install
 1. Close GTA VI and back up your story saves first.
 2. Copy whichever `.dll` files you want into your LarpCity `Larp/mods/` folder.
