@@ -142,6 +142,8 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times; mail, truck and car delivery, rent and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
+> **Homestead is not included.** It is a separate mod by **svnvs / seven**: get `homestead.dll` and its `Homestead` folder from the [Homestead releases page](https://git.gtahub.st/seven/homestead/releases). Only `larp_homes.dll` needs it. Our testing in game was done with Homestead `0.2.0-rc.25` installed alongside. The other mods don't depend on it, but they have not been tested on their own lately, so if something goes wrong please say whether you have it.
+
 > **Windows and Linux:** these are ordinary Windows x64 DLLs that need nothing installed besides LarpCity. So far they have only been played on Linux, through Proton. The phone apps use Windows fonts, so their text looks different there from these screenshots. They are expected to work on Windows as well, but nobody has confirmed that yet: please open an issue with what you find, and the `.log` files from `%LOCALAPPDATA%\larp\sandbox-logs`.
 
 ### Lüser
