@@ -103,13 +103,20 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
 
 ## Getting the DLLs
 
-There is no packaged release yet. Build them from source with the Rust toolchain for `x86_64-pc-windows-msvc`:
+Download the zip from the [releases page](https://github.com/rhymingobituary-lab/larp-phone-sdk/releases). To check your download, compare it with `SHA256SUMS.txt` there, which has the checksum of the zip and of every DLL in it:
+
+- **Windows (PowerShell):** `Get-FileHash .\larp_career_garage.dll -Algorithm SHA256`
+- **Linux:** `sha256sum larp_career_garage.dll`
+
+**`larp_rent_businesses.dll` is not in the download.** Its shop listings come from Rent Mod, and are not ours to hand out. You can [build it yourself](THIRD-PARTY.md#rent-mod-catalog).
+
+Or build them all from source with the Rust toolchain for `x86_64-pc-windows-msvc`:
 
 ```text
 cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-- **For players:** 6 independently removable DLLs for `Larp/mods/`, including the optional `H4x0rsRus` terminal sandbox app.
+- **For players:** independently removable DLLs for `Larp/mods/`, including the optional `H4x0rsRus` terminal sandbox app.
 - **For mod authors:** `larp_phone_host.dll`, plus the header, Rust client crate, examples and docs in [`sdk/`](sdk). The build also makes `larp_coffee_club.dll`, an example app that players don't need.
 
 ---
@@ -141,6 +148,8 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 > **Other people's phone apps:** a mod that uses `larp_phone_host.dll` can charge your BuckMe account at any time, open on the phone or not. You get a card naming the app each time, but only install apps you trust.
 
 > **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times; mail, truck and car delivery, rent and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+
+> **Known issue:** pressing Space, Enter or A in the H4x0rsRus app while you stand next to a car on display at a dealership may also buy that car. Step away from the showroom first.
 
 > **Homestead is not included.** It is a separate mod by **svnvs / seven**: get `homestead.dll` and its `Homestead` folder from the [Homestead releases page](https://git.gtahub.st/seven/homestead/releases). Only `larp_homes.dll` needs it: that adds a Homestead app to the phone, which opens Homestead's menu but does nothing without Homestead itself. With our phone mods in place Homestead's own phone app may not show up, so use this one, or pause in free roam and press **H**. Our testing in game was done with Homestead `0.2.0-rc.25` installed alongside. The other mods don't depend on it, but they have not been tested on their own lately, so if something goes wrong please say whether you have it.
 
