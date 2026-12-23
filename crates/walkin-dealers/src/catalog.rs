@@ -145,7 +145,6 @@ pub const VERIFIED_VEHICLES: &[ModelOffer] = &[
 /// not shown. Not all of them need be in the game: see [`only_in_game`].
 pub const BOATS_AND_AIRCRAFT: &[ModelOffer] = &[
     ModelOffer { model_name: "airgator", model_hash: 0x1088_0FEC_5B24_5C35, display_name: "Airgator Airboat 09", brand: "Airgator", class: VehicleClass::Boat, price: 64_000, seats: 0, top_speed_mph: 0 },
-    ModelOffer { model_name: "jetmax", model_hash: 0x71C4_65A1_4056_5342, display_name: "Shitzu Jetmax", brand: "Shitzu", class: VehicleClass::Boat, price: 145_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "pontoon", model_hash: 0x7864_97C0_8FD0_81F8, display_name: "Hulls Pontoon", brand: "Hulls", class: VehicleClass::Boat, price: 52_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "seacab", model_hash: 0x0040_8EAD_CA42_BEF4, display_name: "Hulls Seacab", brand: "Hulls", class: VehicleClass::Boat, price: 98_000, seats: 0, top_speed_mph: 0 },
     ModelOffer { model_name: "fortune", model_hash: 0x14B8_68D4_1CBF_2B96, display_name: "Rugger Fortune", brand: "Rugger", class: VehicleClass::Boat, price: 88_000, seats: 0, top_speed_mph: 0 },
