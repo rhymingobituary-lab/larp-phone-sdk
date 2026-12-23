@@ -75,6 +75,8 @@ static DWORD WINAPI app_worker_thread(LPVOID unused) {
         }
 
         if (splash_ticks > 0) {
+            /* Read and throw away, or the press that opened the app would act on the list. */
+            phone->poll_input(handle);
             splash_ticks--;
             if (splash_ticks == 0) {
                 dirty = 1;

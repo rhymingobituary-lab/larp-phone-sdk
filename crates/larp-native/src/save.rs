@@ -285,10 +285,20 @@ impl SidecarStore {
 
     /// Computes the isolated path for one `(namespace, slot, record_name)` sidecar file.
     pub fn record_path(&self, namespace: ModNamespace, slot: u64, record_name: &str) -> PathBuf {
+        self.folder_path(namespace.as_str(), slot, record_name)
+    }
+
+    /// The same for an app that is none of our mods. `folder` and `record_name` must already be safe
+    /// as file names; the file's name is prefixed so that Windows' reserved names cannot occur.
+    pub fn app_record_path(&self, folder: &str, slot: u64, record_name: &str) -> PathBuf {
+        self.folder_path(folder, slot, &format!("r-{record_name}"))
+    }
+
+    fn folder_path(&self, folder: &str, slot: u64, file_stem: &str) -> PathBuf {
         self.root
-            .join(namespace.as_str())
+            .join(folder)
             .join(format!("slot-{slot:016x}"))
-            .join(format!("{record_name}.bin"))
+            .join(format!("{file_stem}.bin"))
     }
 
     /// Loads and verifies a checksummed sidecar record for `(id, namespace)`.
@@ -309,12 +319,28 @@ impl SidecarStore {
         namespace: ModNamespace,
         record_name: &str,
     ) -> Result<Option<Vec<u8>>, StoreError> {
-        let path = self.record_path(namespace, id.slot, record_name);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let raw = fs::read(&path).map_err(|e| StoreError::Io(e.to_string()))?;
-        decode_envelope(&raw, id.slot).map(Some)
+        read_record(&self.record_path(namespace, id.slot, record_name), id.slot)
+    }
+
+    /// Loads the record of an app that is none of our mods.
+    pub fn load_app(
+        &self,
+        id: SaveIdentity,
+        folder: &str,
+        record_name: &str,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        read_record(&self.app_record_path(folder, id.slot, record_name), id.slot)
+    }
+
+    /// Atomically writes the record of an app that is none of our mods.
+    pub fn commit_app(
+        &self,
+        id: SaveIdentity,
+        folder: &str,
+        record_name: &str,
+        payload: &[u8],
+    ) -> Result<(), StoreError> {
+        write_record(&self.app_record_path(folder, id.slot, record_name), id, payload)
     }
 
     /// Atomically writes and fsyncs a checksummed sidecar record for `(id, namespace)`.
@@ -344,27 +370,37 @@ impl SidecarStore {
                 actual: active_id,
             });
         }
-        if payload.len() > SAVE_BLOB_MAX_BYTES {
-            return Err(StoreError::PayloadTooLarge);
-        }
-
-        let path = self.record_path(namespace, id.slot, record_name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| StoreError::Io(e.to_string()))?;
-        }
-
-        let encoded = encode_envelope(id, payload);
-        let tmp_path = path.with_extension(format!("bin.tmp.{}", std::process::id()));
-        {
-            let mut file = File::create(&tmp_path).map_err(|e| StoreError::Io(e.to_string()))?;
-            file.write_all(&encoded)
-                .map_err(|e| StoreError::Io(e.to_string()))?;
-            file.sync_all()
-                .map_err(|e| StoreError::Io(e.to_string()))?;
-        }
-        fs::rename(&tmp_path, &path).map_err(|e| StoreError::Io(e.to_string()))?;
-        Ok(())
+        write_record(&self.record_path(namespace, id.slot, record_name), id, payload)
     }
+}
+
+fn read_record(path: &Path, slot: u64) -> Result<Option<Vec<u8>>, StoreError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read(path).map_err(|e| StoreError::Io(e.to_string()))?;
+    decode_envelope(&raw, slot).map(Some)
+}
+
+/// Writes a checksummed record to a temporary file, syncs it and renames it into place.
+fn write_record(path: &Path, id: SaveIdentity, payload: &[u8]) -> Result<(), StoreError> {
+    if payload.len() > SAVE_BLOB_MAX_BYTES {
+        return Err(StoreError::PayloadTooLarge);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| StoreError::Io(e.to_string()))?;
+    }
+
+    let encoded = encode_envelope(id, payload);
+    let tmp_path = path.with_extension(format!("bin.tmp.{}", std::process::id()));
+    {
+        let mut file = File::create(&tmp_path).map_err(|e| StoreError::Io(e.to_string()))?;
+        file.write_all(&encoded)
+            .map_err(|e| StoreError::Io(e.to_string()))?;
+        file.sync_all()
+            .map_err(|e| StoreError::Io(e.to_string()))?;
+    }
+    fs::rename(&tmp_path, path).map_err(|e| StoreError::Io(e.to_string()))
 }
 
 fn encode_envelope(id: SaveIdentity, payload: &[u8]) -> Vec<u8> {

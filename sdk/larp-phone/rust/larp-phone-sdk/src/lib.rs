@@ -2,6 +2,8 @@
 //!
 //! Discovers `larp_phone_host.dll` dynamically at runtime via `GetModuleHandleW` + `GetProcAddress`
 //! — no `.lib` import library required.
+//!
+//! Call it from any thread: the host draws, posts cards and moves money on the game's own thread.
 
 use std::ffi::{c_char, CString};
 
@@ -15,6 +17,52 @@ pub const INPUT_SELECT: u32 = 1 << 4;
 pub const INPUT_BACK: u32 = 1 << 5;
 pub const INPUT_TAB_PREV: u32 = 1 << 6;
 pub const INPUT_TAB_NEXT: u32 = 1 << 7;
+
+/// The most one charge or payment may move.
+pub const MAX_MONEY: u32 = 1_000_000_000;
+/// The largest saved record.
+pub const MAX_RECORD_BYTES: usize = 64 * 1024;
+
+pub const LOAD_FAILED: u32 = 0;
+pub const LOAD_OK: u32 = 1;
+pub const LOAD_NOT_FOUND: u32 = 2;
+pub const LOAD_TOO_SMALL: u32 = 3;
+
+/// A record that is there but cannot be read, or was never one that could exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreadable;
+
+/// What became of a charge or payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum MoneyStatus {
+    /// No such request of this app's.
+    Unknown = 0,
+    /// Not carried out yet: ask again shortly.
+    Pending = 1,
+    Done = 2,
+    NotEnough = 3,
+    /// A story mission is running, or the player is not in control.
+    Blocked = 4,
+    /// The balance could not be read.
+    NoBalance = 5,
+    /// The bank would not move the money.
+    Refused = 6,
+}
+
+impl MoneyStatus {
+    fn from_raw(raw: u32) -> Self {
+        match raw {
+            1 => Self::Pending,
+            2 => Self::Done,
+            3 => Self::NotEnough,
+            4 => Self::Blocked,
+            5 => Self::NoBalance,
+            6 => Self::Refused,
+            _ => Self::Unknown,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +126,26 @@ pub struct LarpPhoneApiV1 {
     pub render_list_screen: unsafe extern "C" fn(handle: u8, desc: *const LarpPhoneListC) -> u8,
     pub render_splash_screen:
         unsafe extern "C" fn(handle: u8, desc: *const LarpPhoneSplashC) -> u8,
+    pub post_card: unsafe extern "C" fn(handle: u8, body_utf8: *const c_char) -> u8,
+    pub read_bank_balance: unsafe extern "C" fn(balance_out: *mut u64) -> u8,
+    pub request_charge:
+        unsafe extern "C" fn(handle: u8, amount: u32, reason_utf8: *const c_char) -> u32,
+    pub request_payment:
+        unsafe extern "C" fn(handle: u8, amount: u32, reason_utf8: *const c_char) -> u32,
+    pub poll_money: extern "C" fn(handle: u8, request: u32) -> u32,
+    pub save_record: unsafe extern "C" fn(
+        handle: u8,
+        record_utf8: *const c_char,
+        data: *const u8,
+        len: u32,
+    ) -> u8,
+    pub load_record: unsafe extern "C" fn(
+        handle: u8,
+        record_utf8: *const c_char,
+        buf: *mut u8,
+        cap: u32,
+        len_out: *mut u32,
+    ) -> u32,
 }
 
 /// Safe high-level row for [`PhoneClient::render_list`].
@@ -111,7 +179,7 @@ impl PhoneClient {
             if module.is_null() {
                 return None;
             }
-            let sym = unsafe { GetProcAddress(module, b"larp_phone_get_api_v1\0".as_ptr()) };
+            let sym = unsafe { GetProcAddress(module, c"larp_phone_get_api_v1".as_ptr().cast()) };
             if sym.is_null() {
                 return None;
             }
@@ -268,6 +336,70 @@ impl PhoneClient {
             bright_splash: u8::from(bright_splash),
         };
         unsafe { (self.api.render_splash_screen)(handle, &desc) != 0 }
+    }
+}
+
+/// Cards, money and saved records.
+impl PhoneClient {
+    /// Posts a phone card titled with the app's name. About two lines of 25 characters show.
+    pub fn post_card(&self, handle: u8, body: &str) -> bool {
+        CString::new(body).is_ok_and(|body| unsafe { (self.api.post_card)(handle, body.as_ptr()) != 0 })
+    }
+
+    /// The BuckMe balance, if it can be read.
+    pub fn bank_balance(&self) -> Option<u64> {
+        let mut balance = 0;
+        (unsafe { (self.api.read_bank_balance)(&mut balance) } != 0).then_some(balance)
+    }
+
+    /// Asks to take money from the player. Gives a number for [`Self::money_status`], or `None` if
+    /// the request will not do or the app's last one is still waiting.
+    pub fn charge(&self, handle: u8, amount: u32, reason: &str) -> Option<u32> {
+        let reason = CString::new(reason).ok()?;
+        let request = unsafe { (self.api.request_charge)(handle, amount, reason.as_ptr()) };
+        (request != 0).then_some(request)
+    }
+
+    /// Like [`Self::charge`], but pays the player.
+    pub fn pay(&self, handle: u8, amount: u32, reason: &str) -> Option<u32> {
+        let reason = CString::new(reason).ok()?;
+        let request = unsafe { (self.api.request_payment)(handle, amount, reason.as_ptr()) };
+        (request != 0).then_some(request)
+    }
+
+    pub fn money_status(&self, handle: u8, request: u32) -> MoneyStatus {
+        MoneyStatus::from_raw((self.api.poll_money)(handle, request))
+    }
+
+    /// Writes a record of this app's: a name of `a-z 0-9 - _`, up to 32 long.
+    pub fn save_record(&self, handle: u8, record: &str, data: &[u8]) -> bool {
+        let Ok(record) = CString::new(record) else {
+            return false;
+        };
+        if data.len() > MAX_RECORD_BYTES {
+            return false;
+        }
+        let len = data.len() as u32;
+        unsafe { (self.api.save_record)(handle, record.as_ptr(), data.as_ptr(), len) != 0 }
+    }
+
+    /// `Ok(None)` if there is no such record yet.
+    pub fn load_record(&self, handle: u8, record: &str) -> Result<Option<Vec<u8>>, Unreadable> {
+        let record = CString::new(record).map_err(|_| Unreadable)?;
+        let mut data = vec![0; MAX_RECORD_BYTES];
+        let mut len = 0;
+        let result = unsafe {
+            let cap = data.len() as u32;
+            (self.api.load_record)(handle, record.as_ptr(), data.as_mut_ptr(), cap, &mut len)
+        };
+        match result {
+            LOAD_OK => {
+                data.truncate(len as usize);
+                Ok(Some(data))
+            }
+            LOAD_NOT_FOUND => Ok(None),
+            _ => Err(Unreadable),
+        }
     }
 }
 

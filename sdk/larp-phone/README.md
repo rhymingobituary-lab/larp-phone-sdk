@@ -4,6 +4,8 @@ Build native apps that live **directly inside Jason/Lucia's 3D smartphone** in G
 
 Zero floating 2D windows, zero VISE dependency, zero link-time `.lib` required, and full multi-mod coexistence.
 
+> **Not yet tried in game** through `larp_phone_host.dll`. See the main [readme](../../README.md#for-mod-authors-larp-phone-sdk-abi-v1).
+
 ## Package Layout
 
 ```text
@@ -13,8 +15,9 @@ sdk/larp-phone/
 ├── rust/
 │   └── larp-phone-sdk/             # Zero-dependency safe Rust client crate
 ├── examples/
-│   └── c_hello_app/
-│       └── hello_phone_app.c       # Complete ~120-line working C example DLL
+│   ├── c_hello_app/
+│   │   └── hello_phone_app.c       # Screens and buttons in C (not built by us yet)
+│   └── coffee_club/                # Rust: screens, cards, money and saving
 └── README.md
 ```
 
@@ -52,6 +55,20 @@ if let Some(phone) = PhoneClient::try_connect() {
     }
 }
 ```
+
+## Cards, Money and Saving
+
+| Call | Does |
+| --- | --- |
+| `post_card` | A phone card titled with your app's name; 2 s apart, 4 may wait |
+| `read_bank_balance` | The BuckMe balance, if it can be read |
+| `request_charge` / `request_payment` | Asks to move money; returns a request number |
+| `poll_money` | `LARP_PHONE_MONEY_*`: pending, done, not enough, blocked, no balance, refused |
+| `save_record` / `load_record` | Your app's own records on disk (`a-z 0-9 - _` names, 32 × 64 KiB) |
+
+Rust names them `post_card`, `bank_balance`, `charge`, `pay`, `money_status`, `save_record` and `load_record`.
+
+Drawing calls, cards and money are carried out on the game's own thread by the host, so you may call from any thread. A successful drawing call means the screen was taken, not that it is on the glass yet.
 
 ## Canvas & Safe Zone Notes (`512 × 1024`)
 

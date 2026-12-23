@@ -110,7 +110,7 @@ cargo build --release --target x86_64-pc-windows-msvc
 ```
 
 - **For players:** 6 independently removable DLLs for `Larp/mods/`, including the optional `H4x0rsRus` terminal sandbox app.
-- **For mod authors:** `larp_phone_host.dll`, plus the header, Rust client crate, C example and docs in [`sdk/`](sdk).
+- **For mod authors:** `larp_phone_host.dll`, plus the header, Rust client crate, examples and docs in [`sdk/`](sdk). The build also makes `larp_coffee_club.dll`, an example app that players don't need.
 
 ---
 
@@ -137,6 +137,8 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 - **Left / Right** (Arrows, D-Pad, LB / RB): Switch app tabs
 - **Space / Enter / Gamepad A**: Select / launch app
 - **Ctrl / Backspace / Esc / Gamepad B**: Back to phone home grid (without putting the phone away)
+
+> **Other people's phone apps:** a mod that uses `larp_phone_host.dll` can charge your BuckMe account at any time, open on the phone or not. You get a card naming the app each time, but only install apps you trust.
 
 > **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times; mail, truck and car delivery, rent and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
@@ -187,7 +189,13 @@ The logs are text files in `%LOCALAPPDATA%\larp\sandbox-logs`. On Linux, that is
 
 ## For Mod Authors: `larp-phone-sdk` (ABI v1)
 
+> **Not yet tried in game.** The phone itself works in game, through our own apps, which are built into it. `larp_phone_host.dll`, the way in for other mods, and everything below it has so far only passed tests off the game and been built for Windows. Expect to find problems, and please report them.
+
 Drop `larp_phone_host.dll` into `Larp/mods/` alongside your own C, C++, or Rust mod DLL. Up to **32 simultaneous apps** (yours + any other installed mods) automatically share one hook set and paginate across the real 3D smartphone.
+
+Your app can show screens, take button presses, post phone cards, charge and pay the player through BuckMe, and keep small saved records. **Call from any thread:** whatever touches the game is kept by the host and done on the game's own thread a frame or so later.
+
+Start from [`sdk/larp-phone/examples/coffee_club`](sdk/larp-phone/examples/coffee_club/src/lib.rs), a complete app in Rust that does all of this.
 
 ### C / C++ Quickstart (Zero `.lib` Needed)
 
@@ -207,7 +215,26 @@ Choose either rendering tier once `phone->poll_launch(app)` returns `1`:
 - **Built-in native GTA VI OLED dark-mode UI:** `phone->render_splash_screen(app, &splash)` and `phone->render_list_screen(app, &list)`
 - **Custom 512×1024 RGBA8 framebuffer:** `phone->upload_screen_rgba(app, rgba_pixels, 512, 1024)` (draw with ImGui software rasterizer, Skia, Direct2D, GDI, etc.)
 
-Poll integrated controls with `phone->poll_input(app)` and call `phone->set_app_open(app, 0)` on `LARP_PHONE_INPUT_BACK`.
+Poll integrated controls with `phone->poll_input(app)` and call `phone->set_app_open(app, 0)` on `LARP_PHONE_INPUT_BACK`. Draw only after `set_app_open(app, 1)`.
+
+### Cards, Money and Saving
+
+```c
+phone->post_card(app, "Your coffee is on its way");
+
+uint32_t request = phone->request_charge(app, 5, "One coffee");   /* or request_payment */
+/* later, until it is no longer LARP_PHONE_MONEY_PENDING: */
+uint32_t status = phone->poll_money(app, request);
+
+phone->save_record(app, "coffees", (const uint8_t*)&count, sizeof count);
+phone->load_record(app, "coffees", buffer, sizeof buffer, &length);
+```
+
+- **Cards** carry your app's name as their title and show about two lines of 25 characters.
+- **Money** is BuckMe Bank only. A charge fails if the balance is too low or cannot be read, and nothing moves during story missions. Every movement posts a card with your app's name and the amount, and is written to `phone_host.log`. One movement per app per second.
+- **Saved records** are per app, up to 32 of 64 KiB, and shared by all story saves. Your app's name picks the folder, so renaming the app loses them.
+
+The new functions are at the end of the table. Check `struct_size` if you support older hosts (`larp_phone_try_load` insists on a host at least as new as your header).
 
 ### Rust Quickstart
 
