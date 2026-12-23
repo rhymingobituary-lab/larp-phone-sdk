@@ -114,9 +114,9 @@ mod win_entry {
     /// How long the game may take over the extra parts.
     const DRESS_UP_MS: i32 = 1_000;
 
-    /// What food is carried in, best first: a fast food bag (`prop_am_food_bag_m_01b`), then the
-    /// grocery bag made for the player to carry (`prop_am_con_bag_player_grocery_01a`).
-    const FOOD_BAGS: [u64; 2] = [0x386F_03E7_918A_9CCE, 0x827A_3498_06C1_9EF8];
+    /// What food is carried in: the grocery bag made for the player to carry
+    /// (`prop_am_con_bag_player_grocery_01a`). The game cannot have its fast food bags carried.
+    const FOOD_BAGS: [u64; 1] = [0x827A_3498_06C1_9EF8];
     /// `prop_am_till_01a`, `_03a`, `_04a` and `prop_am_till_scanner_01a`.
     const TILLS: [u64; 4] =
         [0x6A54_FCE6_354A_2F0D, 0x2F2F_FA11_161E_D137, 0x4306_C639_8CC9_A8B8, 0xAA5B_3F68_09D4_080B];
@@ -127,7 +127,7 @@ mod win_entry {
     const TILL_RETRY_MS: i32 = 250;
     /// This near for this long without getting in, there is no way in.
     const AT_DOOR_M: f32 = 9.0;
-    const NO_WAY_IN_MS: i32 = 12_000;
+    const NO_WAY_IN_MS: i32 = 6_000;
     const REACH_FOOD_M: f32 = 20.0;
     const OUT_OF_REACH_MS: i32 = 60_000;
     /// Two everyday locals and two in office clothes: `a_m_y_aa_genpop_casual_mixed_mid_00`,
@@ -657,6 +657,8 @@ mod win_entry {
             food.outside_since_ms = None;
             return None;
         }
+        // Nobody is kept waiting at a door that is known to stay shut.
+        food.skip_till |= !crate::venues::can_go_inside(venue);
         if food.skip_till {
             return find_spot(ctx, rt, food, venue, seen);
         }
