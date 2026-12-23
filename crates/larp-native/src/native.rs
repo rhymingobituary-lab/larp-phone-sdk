@@ -85,6 +85,8 @@ pub mod hashes {
     pub const GET_RECOGNITION_STATE_FOR_PED_IDENTITY: u64 = 0xB436_A07F_7A99_227E;
     pub const GET_EVASION_STATE_FOR_PED: u64 = 0x336F_F3B1_61B9_577A;
     pub const GET_WANTED_INCIDENT_FOR_PED: u64 = 0xC608_3B9E_AAA4_6238;
+    pub const IS_INCIDENT_VALID: u64 = 0x2BED_DB95_C60D_4E45;
+    pub const DELETE_INCIDENT: u64 = 0x9551_F511_A302_F0F2;
     pub const SET_PLAYER_WANTED_LEVEL: u64 = 0x88C9_7E5E_37D8_2C5F;
     pub const GET_NUM_LAW_PURSUERS: u64 = 0x6CD3_654A_4EA3_2D06;
     pub const GET_WANTED_SCORE: u64 = 0xB7E0_9B74_22A0_29FE;
@@ -785,6 +787,22 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x65],
         arg_slots: 4, // ped (2) + slot + also ended ones
         return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::IS_INCIDENT_VALID,
+        name: "MISC::IS_INCIDENT_VALID",
+        rva: 0x03E8_BD90,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x38, 0x48],
+        arg_slots: 2, // case + also ended ones
+        return_kind: ReturnKind::Bool,
+    },
+    NativeSpec {
+        hash: hashes::DELETE_INCIDENT,
+        name: "MISC::DELETE_INCIDENT",
+        rva: 0x03E8_3AB0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x27, 0x48],
+        arg_slots: 1, // case: looked up by number, so one that is gone is no harm
+        return_kind: ReturnKind::Void,
     },
     NativeSpec {
         hash: hashes::SET_PLAYER_WANTED_LEVEL,

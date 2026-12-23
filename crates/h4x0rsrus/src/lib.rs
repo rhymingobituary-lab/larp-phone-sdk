@@ -311,6 +311,7 @@ mod win_entry {
         splash_drawn: bool,
         tracker: InputTracker,
         purge_check_ticks: Option<u8>,
+        cases: larp_native::spawn::PoliceCases,
     }
 
     struct LiveRuntime {
@@ -333,6 +334,15 @@ mod win_entry {
 
     /// About a second, for the game to act on it.
     const PURGE_CHECK_TICKS: u8 = 40;
+    const CASES_EVERY_TICKS: u64 = 15;
+
+    /// Closes what is left of the police cases the player was in, once cleared.
+    fn close_cases(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState) {
+        let closed = st.cases.close_open(ctx, &rt.registry);
+        if !closed.is_empty() {
+            rt.logger.info(&format!("purge: police cases {closed:?} were still open: closed"));
+        }
+    }
 
     fn wanted_level(ctx: GameContext, rt: &LiveRuntime, player: larp_native::native::EntityHandle) -> i32 {
         match ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]) {
@@ -362,12 +372,25 @@ mod win_entry {
 
         // Continuous Never Wanted spoof
         let police = || larp_native::spawn::PoliceFile::read(ctx, &rt.registry, ped_handle);
+        if ctx.tick_number().is_multiple_of(CASES_EVERY_TICKS) {
+            let file = police();
+            let is_clear = wanted_level(ctx, rt, ped_handle) == 0 && !file.is_open();
+            if st.app.never_wanted && is_clear {
+                close_cases(ctx, rt, &mut st);
+            }
+            st.cases.note(file);
+        }
         if st.app.never_wanted && (wanted_level(ctx, rt, ped_handle) > 0 || police().is_open()) {
+            st.cases.note(police());
             larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
         }
         if let Some(left) = st.purge_check_ticks {
             st.purge_check_ticks = left.checked_sub(1);
             if left == 0 {
+                // Not a chase that has begun since.
+                if wanted_level(ctx, rt, ped_handle) == 0 {
+                    close_cases(ctx, rt, &mut st);
+                }
                 let wanted = wanted_level(ctx, rt, ped_handle);
                 let file = police();
                 let sought = file.is_open();
@@ -530,6 +553,7 @@ mod win_entry {
                 HackerTab::Police => {
                     if st.app.selected == 0 {
                         rt.logger.info(&format!("purge: wanted level was {}, police: {:?}", wanted_level(ctx, rt, ped_handle), police()));
+                        st.cases.note(police());
                         larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
                         st.app.status_line = "> Purging LCPD records...".to_string();
                         st.purge_check_ticks = Some(PURGE_CHECK_TICKS);
@@ -622,6 +646,7 @@ mod win_entry {
                 splash_drawn: false,
                 tracker: InputTracker::new(),
                 purge_check_ticks: None,
+                cases: larp_native::spawn::PoliceCases::default(),
             }),
             _tick: tick,
         });

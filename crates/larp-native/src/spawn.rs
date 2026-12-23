@@ -402,6 +402,39 @@ impl PoliceFile {
     }
 }
 
+/// The police cases the player has been in, by number. One can stay open where it is, with its red
+/// stars, after the game no longer has it down as the player's.
+#[derive(Debug, Default)]
+pub struct PoliceCases(Vec<i32>);
+
+impl PoliceCases {
+    const MOST: usize = 16;
+
+    pub fn note(&mut self, file: PoliceFile) {
+        for case in file.incidents.into_iter().chain(file.ended_incidents).flatten() {
+            if case != -1 && !self.0.contains(&case) {
+                if self.0.len() == Self::MOST {
+                    self.0.remove(0);
+                }
+                self.0.push(case);
+            }
+        }
+    }
+
+    /// Closes those that are still open, and tells which. Only for a player who should have none.
+    pub fn close_open(&mut self, ctx: GameContext, registry: &NativeRegistry) -> Vec<i32> {
+        let mut closed = std::mem::take(&mut self.0);
+        closed.retain(|&case| {
+            let args = [NativeValue::Int(case), NativeValue::Bool(false)];
+            ctx.call(registry, hashes::IS_INCIDENT_VALID, &args) == Ok(NativeValue::Bool(true))
+        });
+        for &case in &closed {
+            let _ = ctx.call(registry, hashes::DELETE_INCIDENT, &[NativeValue::Int(case)]);
+        }
+        closed
+    }
+}
+
 /// Makes the police forget the player's crimes and the vehicle they are in, or were last.
 pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
     let ped = NativeValue::Handle(player);
@@ -468,6 +501,26 @@ pub fn register_owned_vehicle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn police_cases_are_noted_once_and_the_oldest_forgotten_first() {
+        let file = |now: i32, ended: i32| PoliceFile {
+            score: None,
+            incidents: [Some(now), Some(-1), None],
+            ended_incidents: [Some(ended), Some(-1), None],
+            pursuers: None,
+            evasion: None,
+            looks: None,
+            face: None,
+        };
+        let mut cases = PoliceCases::default();
+        cases.note(file(4, 4));
+        cases.note(file(5, 4));
+        cases.note(file(-1, -1));
+        assert_eq!(cases.0, [4, 5]);
+        (6..40).for_each(|case| cases.note(file(case, -1)));
+        assert!(cases.0.len() == PoliceCases::MOST && cases.0.last() == Some(&39) && !cases.0.contains(&4));
+    }
 
     #[test]
     fn the_police_file_is_open_while_they_search_or_would_know_the_player() {
