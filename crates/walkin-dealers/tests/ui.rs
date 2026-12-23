@@ -45,9 +45,9 @@ fn supports_english_german_ui_and_map_marker_lifecycle() {
     let en_toast = UiState::delivery_toast(offer.display_name, dealer.name_en, Language::En);
     let de_toast = UiState::delivery_toast(offer.display_name, dealer.name_de, Language::De);
     assert!(en_toast.contains(dealer.name_en));
-    assert!(en_toast.contains("My Cars"));
+    assert!(en_toast.contains("My Garage"));
     assert!(!en_toast.contains("Pay 'n' Spray"));
-    assert!(de_toast.contains("Meine Autos"));
+    assert!(de_toast.contains("Meine Garage"));
 
     let mut markers = MapMarkers::new();
     let mut next_handle = 100i32;
@@ -170,4 +170,19 @@ fn held_confirm_key_charges_once_and_respects_other_mod_focus() {
     );
     assert!(r4.delivery.is_none());
     assert_eq!(debit_calls, 1);
+}
+
+#[test]
+fn boats_and_aircraft_are_on_sale_with_what_they_need_to_be_delivered() {
+    use larp_native::parking::Craft;
+    use larp_walkin_dealers::catalog::{craft_of, BOATS_AND_AIRCRAFT, VERIFIED_VEHICLES};
+    let panel = UiState::boats_and_aircraft(BOATS_AND_AIRCRAFT, 99);
+    assert_eq!(panel.items.len(), 10);
+    assert_eq!(panel.selected_index, 9);
+    assert!(panel.items.iter().all(|item| !item.detail.contains("seats") && !item.detail.contains("mph")));
+    assert!(BOATS_AND_AIRCRAFT.iter().all(|offer| craft_of(offer.model_hash).is_some() && offer.price > 0));
+    let of = |name: &str| craft_of(BOATS_AND_AIRCRAFT.iter().find(|o| o.model_name == name).unwrap().model_hash);
+    assert_eq!([of("jetmax"), of("buzzard"), of("dodo")], [Craft::Boat, Craft::Helicopter, Craft::Plane].map(Some));
+    // Cars go to a parking space.
+    assert!(VERIFIED_VEHICLES.iter().all(|offer| craft_of(offer.model_hash).is_none()));
 }

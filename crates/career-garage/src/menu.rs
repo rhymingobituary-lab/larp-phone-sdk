@@ -19,9 +19,6 @@ pub enum MenuSection {
     Rides,
     Eats,
     Jobs,
-    Showrooms,
-    WaterAndAir,
-    MyGarage,
     Settings,
 }
 
@@ -32,9 +29,6 @@ pub enum MenuAction {
     Closed,
     StartJob(JobKind),
     EndShift,
-    BuyShowroomCar(usize),
-    BuyWaterOrAir(usize),
-    RetrieveGarageVehicle(usize),
     ToggleJobPanel(bool),
     /// Whether taxi passengers mind how the player drives.
     ToggleReactions(bool),
@@ -99,13 +93,7 @@ impl CareerMenu {
 
     pub const fn sections(&self) -> &'static [MenuSection] {
         match self.app {
-            PhoneApp::WageSlave => &[
-                MenuSection::Jobs,
-                MenuSection::Showrooms,
-                MenuSection::WaterAndAir,
-                MenuSection::MyGarage,
-                MenuSection::Settings,
-            ],
+            PhoneApp::WageSlave => &[MenuSection::Jobs, MenuSection::Settings],
             PhoneApp::Luser => &[MenuSection::Rides, MenuSection::Eats, MenuSection::Settings],
         }
     }
@@ -190,9 +178,6 @@ impl CareerMenu {
         let end_shift_rows = usize::from(self.shown_shift().is_some());
         let item_count = match self.section {
             MenuSection::Jobs | MenuSection::Rides | MenuSection::Eats => self.jobs().len() + end_shift_rows,
-            MenuSection::Showrooms => 8,
-            MenuSection::WaterAndAir => crate::showrooms::WATER_AND_AIR_CATALOG.len(),
-            MenuSection::MyGarage => 8,
             MenuSection::Settings => 2,
         };
         self.selected = self.selected.min(item_count - 1);
@@ -229,15 +214,6 @@ impl CareerMenu {
                     } else {
                         MenuAction::StartJob(self.jobs()[self.selected - end_shift_rows])
                     };
-                }
-                MenuSection::Showrooms => {
-                    action = MenuAction::BuyShowroomCar(self.selected);
-                }
-                MenuSection::WaterAndAir => {
-                    action = MenuAction::BuyWaterOrAir(self.selected);
-                }
-                MenuSection::MyGarage => {
-                    action = MenuAction::RetrieveGarageVehicle(self.selected);
                 }
                 // Each app has its own, for its own jobs.
                 MenuSection::Settings => {
@@ -301,43 +277,6 @@ impl CareerMenu {
                 }
                 ("Jobs".to_string(), list)
             }
-            MenuSection::Showrooms => {
-                let stock = crate::showrooms::Showroom::stock(
-                    crate::showrooms::ShowroomId::ViceCityCasinoLot,
-                    crate::showrooms::RealDate::today(),
-                );
-                let items = stock
-                    .iter()
-                    .map(|offer| UiItem {
-                        id: offer.model_name.to_string(),
-                        label: offer.display_name.to_string(),
-                        detail: format!("${} | Enter: Buy & Spawn", offer.price),
-                        enabled: true,
-                    })
-                    .collect();
-                ("Showrooms (Daily 8)".to_string(), items)
-            }
-            MenuSection::WaterAndAir => {
-                let items = crate::showrooms::WATER_AND_AIR_CATALOG
-                    .iter()
-                    .map(|offer| UiItem {
-                        id: offer.model_name.to_string(),
-                        label: offer.display_name.to_string(),
-                        detail: format!("{:?} | ${} | Enter: Buy & Spawn", offer.domain, offer.price),
-                        enabled: true,
-                    })
-                    .collect();
-                ("Boats & Aircraft".to_string(), items)
-            }
-            MenuSection::MyGarage => (
-                "My Garage (Enter: Retrieve)".to_string(),
-                vec![UiItem {
-                    id: "garage_slot".into(),
-                    label: "Retrieve Purchased Vehicle".into(),
-                    detail: "Press Enter to spawn next owned vehicle".into(),
-                    enabled: true,
-                }],
-            ),
             MenuSection::Settings => {
                 let (id, label, is_on, multiplier) = match self.app {
                     PhoneApp::WageSlave => {
@@ -368,7 +307,7 @@ impl CareerMenu {
 
         let _ = frame.set_panel(UiPanel {
             owner: ModNamespace::CareerGarage,
-            title: "Career & Garage (F4)".to_string(),
+            title: "WageSlave (F4)".to_string(),
             subtitle,
             selected_index: self.selected,
             items,

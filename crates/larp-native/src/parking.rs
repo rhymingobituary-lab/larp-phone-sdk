@@ -143,6 +143,81 @@ pub fn ahead_of(player: [f32; 3], heading_rad: f32, dist: f32) -> VehiclePlaceme
     )
 }
 
+/// What is no road vehicle, and so has no use for a parking space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Craft {
+    Boat,
+    Helicopter,
+    Plane,
+}
+
+impl Craft {
+    /// Half its length and half its width or span, for the largest of its kind on sale.
+    const fn half_size(self) -> (f32, f32) {
+        match self {
+            Self::Boat => (6.0, 2.0),
+            Self::Helicopter => (8.0, 6.0),
+            Self::Plane => (12.0, 11.0),
+        }
+    }
+}
+
+/// Where someone's feet are below what the game gives as their position.
+const FEET_M: f32 = 1.0;
+
+/// Whether there may be water where `ground` was met, seen from a player at `player_z`: what is
+/// under water is well below a quay or beach.
+fn is_well_below(player_z: f32, ground: Option<f32>) -> bool {
+    ground.is_none_or(|z| z <= player_z - FEET_M - 1.2)
+}
+
+/// Points all over a rectangle around `centre`, no more than 3 m apart.
+fn all_over(centre: [f32; 3], heading_rad: f32, (half_length, half_width): (f32, f32)) -> Vec<[f32; 3]> {
+    let steps = |half: f32| {
+        let count = (half / 3.0).ceil() as i16;
+        (-count..=count).map(move |i| half * f32::from(i) / f32::from(count))
+    };
+    let (sin, cos) = heading_rad.sin_cos();
+    steps(half_length)
+        .flat_map(|along| steps(half_width).map(move |aside| (along, aside)))
+        .map(|(along, aside)| {
+            [centre[0] - sin * along + cos * aside, centre[1] + cos * along + sin * aside, centre[2]]
+        })
+        .collect()
+}
+
+/// In front of the player, clear of them: open water for a boat, and for an aircraft level ground
+/// with nothing on or over it. `None` if it is not there.
+pub fn for_craft(
+    ctx: GameContext,
+    registry: &NativeRegistry,
+    parking: Option<&Parking>,
+    player: [f32; 3],
+    heading_rad: f32,
+    craft: Craft,
+) -> Option<VehiclePlacement> {
+    const CLEAR_OF_PLAYER_M: f32 = 5.0;
+    let all = parking?;
+    let size = craft.half_size();
+    let spot = ahead_of(player, heading_rad, size.0 + CLEAR_OF_PLAYER_M);
+    let (vehicles, _) = all_vehicles(ctx, registry, parking);
+    if vehicles.is_near(spot.pos, size.0.max(size.1)) == Some(true) {
+        return None;
+    }
+    let ground = |at: [f32; 3], from_above: f32| {
+        ground_below(ctx, &all.natives, [at[0], at[1], player[2] + from_above]).map(|(z, _)| z)
+    };
+    let is_fit = all_over(spot.pos, heading_rad, size).into_iter().all(|at| {
+        if craft == Craft::Boat {
+            let on_road = ctx.call(registry, hashes::IS_POINT_ON_ROAD, &[NativeValue::Vec3(at)]);
+            is_well_below(player[2], ground(at, 1.0)) && on_road != Ok(NativeValue::Bool(true))
+        } else {
+            ground(at, SKY_M).is_some_and(|z| (z - (player[2] - FEET_M)).abs() <= 0.8)
+        }
+    });
+    is_fit.then_some(spot)
+}
+
 /// Where to deliver a road vehicle: a free parking space, else the side of a road. `None` if
 /// neither is free, so that nothing is ever left in the middle of a road.
 pub fn for_delivery(
@@ -684,6 +759,31 @@ mod tests {
         assert!(none(car(5.8, 0.0, 5.0, 0.6)), "facing elsewhere");
         assert!(none(car(5.8, 0.0, 8.0, 0.0)), "on another floor");
         assert!(none(car(20.0, 0.0, 5.0, 0.0)), "too far apart");
+    }
+
+    #[test]
+    fn a_boat_needs_the_ground_to_be_well_below_the_player() {
+        assert!(is_well_below(3.0, Some(-4.0)), "off a quay");
+        assert!(is_well_below(3.0, None), "too deep to tell");
+        assert!(!is_well_below(3.0, Some(2.0)), "the ground they stand on");
+        assert!(!is_well_below(3.0, Some(1.2)), "ankle deep");
+    }
+
+    #[test]
+    fn an_aircraft_has_all_the_ground_under_it_looked_at_and_none_under_the_player() {
+        for craft in [Craft::Boat, Craft::Helicopter, Craft::Plane] {
+            let (half_length, half_width) = craft.half_size();
+            // Facing north, from the origin.
+            let spot = ahead_of([0.0; 3], 0.0, half_length + 5.0);
+            let points = all_over(spot.pos, 0.0, (half_length, half_width));
+            assert!(points.iter().all(|at| at[1] >= 4.99), "{craft:?} stands on the player");
+            let reach = |axis: usize| points.iter().map(|at| at[axis]).fold(f32::MIN, f32::max);
+            assert!((reach(0) - half_width).abs() < 0.01 && (reach(1) - 2.0 * half_length - 5.0).abs() < 0.01);
+            for at in &points {
+                let near = |other: &&[f32; 3]| other != &at && distance(**other, *at) <= 3.01;
+                assert!(points.iter().filter(near).count() >= 2, "{craft:?} has a hole at {at:?}");
+            }
+        }
     }
 
     #[test]

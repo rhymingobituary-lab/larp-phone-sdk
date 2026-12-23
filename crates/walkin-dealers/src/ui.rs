@@ -46,12 +46,12 @@ impl UiState {
         let (title, subtitle, footer) = match lang {
             Language::En => (
                 dealer.name_en.to_string(),
-                "Free delivery anytime - saved to My Cars".to_string(),
+                "Free delivery anytime - saved to My Garage".to_string(),
                 "Up/Down: Browse | Space: Choose Delivery | Back: Close".to_string(),
             ),
             Language::De => (
                 dealer.name_de.to_string(),
-                "Gratis Lieferung jederzeit - in Meine Autos".to_string(),
+                "Gratis Lieferung jederzeit - in Meine Garage".to_string(),
                 "Hoch/Runter: Waehlen | Space: Lieferung | Zurueck: Schliessen".to_string(),
             ),
         };
@@ -90,6 +90,24 @@ impl UiState {
         frame
     }
 
+    /// The tab with the boats and aircraft.
+    pub fn boats_and_aircraft(offers: &[ModelOffer], selected_index: usize) -> UiPanel {
+        let row = |offer: &ModelOffer| UiItem {
+            id: offer.model_name.to_string(),
+            label: offer.display_name.to_string(),
+            detail: format!("{:?} | ${}", offer.class, offer.price),
+            enabled: true,
+        };
+        UiPanel {
+            owner: ModNamespace::WalkInDealers,
+            title: "Boats & Aircraft".into(),
+            subtitle: "Delivered in front of you: face water or open ground".into(),
+            selected_index: selected_index.min(offers.len().saturating_sub(1)),
+            items: offers.iter().map(row).collect(),
+            footer_hint: "Space: Buy | Ctrl: Back".into(),
+        }
+    }
+
     pub fn delivery_toast(display_name: &str, dealer_name: &str, lang: Language) -> String {
         Self::delivery_toast_for_mode(display_name, dealer_name, DeliveryMode::ShowroomPickup, lang)
     }
@@ -102,16 +120,16 @@ impl UiState {
     ) -> String {
         match (mode, lang) {
             (DeliveryMode::DeliverLocally, Language::En) => {
-                "On its way. Saved to My Cars".to_string()
+                "On its way. Saved to My Garage".to_string()
             }
             (DeliveryMode::DeliverLocally, Language::De) => {
-                "Unterwegs. In Meine Autos gespeichert".to_string()
+                "Unterwegs. In Meine Garage gespeichert".to_string()
             }
             (DeliveryMode::ShowroomPickup, Language::En) => {
-                format!("Collect at {dealer_name}. In My Cars")
+                format!("Collect at {dealer_name}. In My Garage")
             }
             (DeliveryMode::ShowroomPickup, Language::De) => {
-                format!("Abholen: {dealer_name}. Meine Autos")
+                format!("Abholen: {dealer_name}. Meine Garage")
             }
         }
     }

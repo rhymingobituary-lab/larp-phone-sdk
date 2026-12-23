@@ -416,12 +416,36 @@ mod win_entry {
     /// Makes way for a new delivery, telling the player if the last one never arrived.
     fn replace_delivery(rt: &LiveRuntime, st: &mut LiveState) {
         if end_delivery(st).is_some_and(|ds| ds.vehicle.handle().is_none()) {
-            let msg = "Car not collected. It is in My Cars".to_string();
+            let msg = "Not collected. It is in My Garage".to_string();
             send_notice(rt, st, msg);
         }
     }
 
-    const NO_PARKING: &str = "No free parking. It is in My Cars";
+    const NO_PARKING: &str = "No free parking. It is in My Garage";
+    const NO_WATER: &str = "No water ahead. It is in My Garage";
+    const NO_ROOM: &str = "No room here. It is in My Garage";
+
+    const TAB_CARS: usize = 0;
+    const TAB_CRAFT: usize = 1;
+    const TAB_GARAGE: usize = 2;
+    const TAB_DEALERS: usize = 3;
+    const TABS: [&str; 4] = ["Cars", "Air/Sea", "My Garage", "Dealers"];
+
+    /// Where to put the player's vehicle near them, or why it stays in the garage.
+    fn placement_near(
+        ctx: GameContext,
+        rt: &LiveRuntime,
+        player: [f32; 3],
+        heading: f32,
+        model_hash: u64,
+    ) -> Result<VehiclePlacement, &'static str> {
+        let spaces = rt.parking.as_ref();
+        match crate::catalog::craft_of(model_hash) {
+            None => parking::for_delivery(ctx, &rt.registry, spaces, player, heading, model_hash).ok_or(NO_PARKING),
+            Some(craft) => parking::for_craft(ctx, &rt.registry, spaces, player, heading, craft)
+                .ok_or(if craft == parking::Craft::Boat { NO_WATER } else { NO_ROOM }),
+        }
+    }
 
     /// Posts one mobile notification card.
     fn send_notice(rt: &LiveRuntime, st: &mut LiveState, msg: String) {
@@ -439,8 +463,9 @@ mod win_entry {
         arbiter: InputArbiter,
         glass: PhoneGlassRenderer,
         opened_from_phone: bool,
-        /// 0 = Catalog, 1 = My Cars, 2 = Dealers
+        /// One of [`TABS`].
         phone_tab: usize,
+        craft_selected: usize,
         fleet_selected: usize,
         dealer_selected: usize,
         delivery_choice_offer: Option<crate::catalog::ModelOffer>,
@@ -652,7 +677,7 @@ mod win_entry {
                 rt.logger.info("player boarded their delivered vehicle");
                 end_delivery(&mut st);
             } else if lost && end_delivery(&mut st).is_some() {
-                send_notice(rt, &mut st, "Delivery failed. Get it from My Cars".into());
+                send_notice(rt, &mut st, "Delivery failed. Get it from My Garage".into());
             }
         }
 
@@ -800,7 +825,7 @@ mod win_entry {
                     st.delivery_choice_offer = None;
                     st.delivery_choice_idx = 0;
                     st.opened_from_phone = true;
-                    st.phone_tab = 0;
+                    st.phone_tab = TAB_CARS;
                     st.glass.begin_splash();
                     np.set_app_open(ModNamespace::WalkInDealers, true);
                     just_launched = true;
@@ -812,7 +837,7 @@ mod win_entry {
         let save_id = SaveIdentity { slot: 1, generation: 1 };
         let bank_ref = rt.bank;
 
-        // Handle 3-tab navigation (Catalog | My Cars | Dealers) & 2-option Delivery Picker.
+        // The tabs, and the choice between delivery and picking up.
         let mut custom_panel: Option<larp_native::ui::UiPanel> = None;
         let mut picker_report: Option<TickReport> = None;
         if st.opened_from_phone && st.mod_state.is_catalog_open() && !just_launched {
@@ -872,7 +897,7 @@ mod win_entry {
                     custom_panel = Some(larp_native::ui::UiPanel {
                         owner: ModNamespace::WalkInDealers,
                         title: offer.display_name.to_string(),
-                        subtitle: "Choose Delivery Option (Saved to My Cars)".into(),
+                        subtitle: "Choose Delivery Option (Saved to My Garage)".into(),
                         selected_index: st.delivery_choice_idx.min(1),
                         items: vec![
                             larp_native::ui::UiItem {
@@ -895,14 +920,14 @@ mod win_entry {
                 if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Left)
                     || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadLeft)
                 {
-                    st.phone_tab = (st.phone_tab + 2) % 3;
+                    st.phone_tab = (st.phone_tab + TABS.len() - 1) % TABS.len();
                 } else if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Right)
                     || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadRight)
                 {
-                    st.phone_tab = (st.phone_tab + 1) % 3;
+                    st.phone_tab = (st.phone_tab + 1) % TABS.len();
                 }
 
-                if st.phone_tab == 0 {
+                if st.phone_tab == TAB_CARS {
                     // Intercept Space/Enter on Catalog tab to open the 2-option Delivery Picker.
                     if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Enter)
                         || input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Space)
@@ -923,7 +948,7 @@ mod win_entry {
                             custom_panel = Some(larp_native::ui::UiPanel {
                                 owner: ModNamespace::WalkInDealers,
                                 title: offer.display_name.to_string(),
-                                subtitle: "Choose Delivery Option (Saved to My Cars)".into(),
+                                subtitle: "Choose Delivery Option (Saved to My Garage)".into(),
                                 selected_index: 0,
                                 items: vec![
                                     larp_native::ui::UiItem {
@@ -943,8 +968,44 @@ mod win_entry {
                             });
                         }
                     }
-                } else if st.phone_tab == 1 {
-                    // My Cars tab: unlimited saved fleet with free out-of-sight delivery anywhere!
+                } else if st.phone_tab == TAB_CRAFT {
+                    let offers = crate::catalog::BOATS_AND_AIRCRAFT;
+                    let pressed = |input: &mut InputSnapshot, keys: &[KeyCode]| {
+                        keys.iter().any(|&key| input.consume_pressed(ModNamespace::WalkInDealers, key))
+                    };
+                    if pressed(&mut input, &[KeyCode::Back, KeyCode::PadCancelB]) {
+                        st.mod_state.catalog_open_at = None;
+                        st.opened_from_phone = false;
+                        st.arbiter.release_focus(ModNamespace::WalkInDealers);
+                    } else if pressed(&mut input, &[KeyCode::Down, KeyCode::PadDown]) {
+                        st.craft_selected = (st.craft_selected + 1) % offers.len();
+                    } else if pressed(&mut input, &[KeyCode::Up, KeyCode::PadUp]) {
+                        st.craft_selected = st.craft_selected.checked_sub(1).unwrap_or(offers.len() - 1);
+                    } else if pressed(&mut input, &[KeyCode::Enter, KeyCode::Space, KeyCode::PadConfirmA]) {
+                        let dealer = st.mod_state.catalog_open_at.and_then(|id| st.mod_state.catalog.dealer(id).copied());
+                        if let Some((dealer, &offer)) = dealer.zip(offers.get(st.craft_selected)) {
+                            picker_report = Some(st.mod_state.execute_purchase_with_mode(
+                                save_id,
+                                offer,
+                                &dealer,
+                                DeliveryMode::DeliverLocally,
+                                BankBalance(bank_balance),
+                                !is_playing || is_dead || mission_active,
+                                can_deliver,
+                                !delivery_busy,
+                                |amount| {
+                                    let b = bank_ref?;
+                                    unsafe { b.apply_bank_delta(-(amount as i64)) }
+                                },
+                                |_hash, _pos, _heading| Some(1),
+                            ));
+                        }
+                    }
+                    if st.mod_state.is_catalog_open() && picker_report.is_none() {
+                        custom_panel = Some(UiState::boats_and_aircraft(offers, st.craft_selected));
+                    }
+                } else if st.phone_tab == TAB_GARAGE {
+                    // My Garage tab: unlimited saved fleet with free out-of-sight delivery anywhere!
                     let cars = st.mod_state.fleet.cars().to_vec();
                     let clen = cars.len().max(1);
                     if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Back)
@@ -973,9 +1034,8 @@ mod win_entry {
                         } else if delivery_busy {
                             send_notice(rt, &mut st, "Your last delivery is still on its way.".into());
                         } else if let Some(car) = cars.get(st.fleet_selected.min(cars.len() - 1)) {
-                            if let Some(placement) = parking::for_delivery(
-                                ctx, &rt.registry, rt.parking.as_ref(), player_coords, player_heading, car.model_hash,
-                            ) {
+                            let placement = placement_near(ctx, rt, player_coords, player_heading, car.model_hash);
+                            if let Ok(placement) = placement {
                                 let spot = placement.pos;
                                 replace_delivery(rt, &mut st);
                                 st.pending_delivery_blip = Some(spot);
@@ -994,7 +1054,7 @@ mod win_entry {
                                     deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
                                 });
                                 rt.logger.info(&format!(
-                                    "My Cars free delivery: {} at ({:.1},{:.1},{:.1}) hdg={:.0}",
+                                    "My Garage free delivery: {} at ({:.1},{:.1},{:.1}) hdg={:.0}",
                                     car.display_name, spot[0], spot[1], spot[2], placement.heading_deg
                                 ));
                                 send_notice(
@@ -1002,18 +1062,18 @@ mod win_entry {
                                     &mut st,
                                     "On its way, free. See your map".into(),
                                 );
-                            } else {
-                                send_notice(rt, &mut st, NO_PARKING.into());
+                            } else if let Err(why) = placement {
+                                send_notice(rt, &mut st, why.into());
                             }
                         }
                     }
 
-                    if st.mod_state.is_catalog_open() && st.phone_tab == 1 {
+                    if st.mod_state.is_catalog_open() && st.phone_tab == TAB_GARAGE {
                         let items = if cars.is_empty() {
                             vec![larp_native::ui::UiItem {
                                 id: "empty_fleet".into(),
-                                label: "No owned cars yet".into(),
-                                detail: "Buy in Catalog - free delivery anytime, anywhere".into(),
+                                label: "Nothing here yet".into(),
+                                detail: "What you buy is kept here, with free delivery".into(),
                                 enabled: false,
                             }]
                         } else {
@@ -1028,7 +1088,7 @@ mod win_entry {
                         };
                         custom_panel = Some(larp_native::ui::UiPanel {
                             owner: ModNamespace::WalkInDealers,
-                            title: "My Cars".into(),
+                            title: "My Garage".into(),
                             subtitle: st
                                 .mod_state
                                 .last_toast
@@ -1039,7 +1099,7 @@ mod win_entry {
                             footer_hint: "Space: Deliver Here (Free) | Ctrl: Back".into(),
                         });
                     }
-                } else if st.phone_tab == 2 {
+                } else if st.phone_tab == TAB_DEALERS {
                     let dealers = st.mod_state.catalog.dealers().to_vec();
                     let dlen = dealers.len().max(1);
                     if input.consume_pressed(ModNamespace::WalkInDealers, KeyCode::Back)
@@ -1062,7 +1122,7 @@ mod win_entry {
                     {
                         if let Some(d) = dealers.get(st.dealer_selected) {
                             st.mod_state.catalog_open_at = Some(d.id);
-                            st.phone_tab = 0;
+                            st.phone_tab = TAB_CARS;
                             send_notice(
                                 rt,
                                 &mut st,
@@ -1070,7 +1130,7 @@ mod win_entry {
                             );
                         }
                     }
-                    if st.mod_state.is_catalog_open() && st.phone_tab == 2 {
+                    if st.mod_state.is_catalog_open() && st.phone_tab == TAB_DEALERS {
                         let items = dealers
                             .iter()
                             .map(|d| {
@@ -1146,9 +1206,8 @@ mod win_entry {
             replace_delivery(rt, &mut st);
             match delivery.delivery_mode {
                 DeliveryMode::DeliverLocally => {
-                    if let Some(placement) = parking::for_delivery(
-                        ctx, &rt.registry, rt.parking.as_ref(), player_coords, player_heading, delivery.model_hash,
-                    ) {
+                    let placement = placement_near(ctx, rt, player_coords, player_heading, delivery.model_hash);
+                    if let Ok(placement) = placement {
                         let spot = placement.pos;
                         st.pending_delivery_blip = Some(spot);
                         st.delivery_stage = Some(DeliveryStage {
@@ -1174,11 +1233,11 @@ mod win_entry {
                             spot[2],
                             placement.heading_deg
                         ));
-                    } else {
+                    } else if let Err(why) = placement {
                         // Paid and already in the fleet: it can be collected free later, so
                         // the "on its way" message is dropped.
                         report.ui.toast = None;
-                        send_notice(rt, &mut st, NO_PARKING.into());
+                        send_notice(rt, &mut st, why.into());
                     }
                 }
                 DeliveryMode::ShowroomPickup => {
@@ -1226,7 +1285,7 @@ mod win_entry {
         if let Some(np) = rt.native_phone {
             let mut active_panel = custom_panel.or(report.ui.active_panel);
             if let Some(ref mut panel) = active_panel {
-                if st.phone_tab == 0 && st.delivery_choice_offer.is_none() {
+                if st.phone_tab == TAB_CARS && st.delivery_choice_offer.is_none() {
                     if let Some(ref msg) = st.mod_state.last_toast {
                         panel.subtitle = msg.clone();
                     }
@@ -1236,7 +1295,7 @@ mod win_entry {
                     .bank
                     .and_then(|b| unsafe { b.read_bank_balance() })
                     .unwrap_or(0);
-                let tabs = vec!["Catalog".into(), "My Cars".into(), "Dealers".into()];
+                let tabs = TABS.map(String::from).to_vec();
                 let snap = PhoneScreenSnapshot::from_ui_panel(panel, clock, bal, tabs, st.phone_tab);
                 st.glass.publish(np, ModNamespace::WalkInDealers, Some(snap));
             } else if !st.mod_state.is_catalog_open() {
@@ -1296,7 +1355,7 @@ mod win_entry {
         let mut mod_state = DealersMod::new(Language::En);
         let save_id = SaveIdentity { slot: 1, generation: 1 };
         if let Ok(loaded_fleet) = OwnedFleet::load(&store, save_id) {
-            logger.info(&format!("loaded {} saved cars in My Cars fleet", loaded_fleet.cars().len()));
+            logger.info(&format!("loaded {} saved cars in My Garage fleet", loaded_fleet.cars().len()));
             mod_state.fleet = loaded_fleet;
         }
         let _ = LIVE_RUNTIME.set(LiveRuntime {
@@ -1314,7 +1373,8 @@ mod win_entry {
                 arbiter: InputArbiter::new(),
                 glass: PhoneGlassRenderer::new(),
                 opened_from_phone: false,
-                phone_tab: 0,
+                phone_tab: TAB_CARS,
+                craft_selected: 0,
                 fleet_selected: 0,
                 dealer_selected: 0,
                 delivery_choice_offer: None,

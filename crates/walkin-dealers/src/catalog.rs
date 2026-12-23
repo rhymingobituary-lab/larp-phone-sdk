@@ -1,5 +1,6 @@
 //! Dealership locations, showroom stands, and verified GTA VI 1.0.2.1 vehicle offers.
 
+use larp_native::parking::Craft;
 use std::collections::HashSet;
 
 /// 3D world position in GTA VI coordinates.
@@ -46,6 +47,21 @@ pub enum VehicleClass {
     OffRoad,
     Sedan,
     Motorcycle,
+    Boat,
+    Helicopter,
+    Plane,
+}
+
+impl VehicleClass {
+    /// What it needs around it when it is delivered, if it is no road vehicle.
+    pub const fn craft(self) -> Option<Craft> {
+        match self {
+            Self::Boat => Some(Craft::Boat),
+            Self::Helicopter => Some(Craft::Helicopter),
+            Self::Plane => Some(Craft::Plane),
+            _ => None,
+        }
+    }
 }
 
 /// One purchasable vehicle with its binary-verified 64-bit `MurmurHash3_x64_128` hash.
@@ -127,6 +143,26 @@ pub const VERIFIED_VEHICLES: &[ModelOffer] = &[
     ModelOffer { model_name: "double", model_hash: 0xBBE5_73F0_B7DA_49A8, display_name: "Dinka Double-T", brand: "Dinka", class: VehicleClass::Motorcycle, price: 28_500, seats: 2, top_speed_mph: 162 },
     ModelOffer { model_name: "manchez", model_hash: 0x5021_84DC_CEAD_EC47, display_name: "Maibatsu Manchez", brand: "Maibatsu", class: VehicleClass::Motorcycle, price: 19_500, seats: 2, top_speed_mph: 124 },
 ];
+
+/// Boats and aircraft, on a tab of their own. Their seats and speeds are not known, so they are 0 and
+/// not shown.
+pub const BOATS_AND_AIRCRAFT: &[ModelOffer] = &[
+    ModelOffer { model_name: "airgator", model_hash: 0x1088_0FEC_5B24_5C35, display_name: "Airgator Airboat 09", brand: "Airgator", class: VehicleClass::Boat, price: 64_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "jetmax", model_hash: 0x71C4_65A1_4056_5342, display_name: "Shitzu Jetmax", brand: "Shitzu", class: VehicleClass::Boat, price: 145_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "pontoon", model_hash: 0x7864_97C0_8FD0_81F8, display_name: "Hulls Pontoon", brand: "Hulls", class: VehicleClass::Boat, price: 52_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "seacab", model_hash: 0x0040_8EAD_CA42_BEF4, display_name: "Hulls Seacab", brand: "Hulls", class: VehicleClass::Boat, price: 98_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "maverick", model_hash: 0x7261_F9EA_A39B_720E, display_name: "Buckingham Maverick", brand: "Buckingham", class: VehicleClass::Helicopter, price: 780_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "buzzard", model_hash: 0x964E_35F7_7D2E_6F77, display_name: "Bottcher Buzzard", brand: "Bottcher", class: VehicleClass::Helicopter, price: 1_250_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "dodo", model_hash: 0xAFBE_2516_20DA_F34D, display_name: "Mammoth Dodo", brand: "Mammoth", class: VehicleClass::Plane, price: 460_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "mammatus", model_hash: 0x67A1_CBFE_0ADD_FD54, display_name: "Lapwing Mammatus", brand: "Lapwing", class: VehicleClass::Plane, price: 310_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "shamal", model_hash: 0xA12D_0ADF_B58E_0BC1, display_name: "Buckingham Shamal", brand: "Buckingham", class: VehicleClass::Plane, price: 1_150_000, seats: 0, top_speed_mph: 0 },
+    ModelOffer { model_name: "nimbus", model_hash: 0xE083_1068_7813_3705, display_name: "Lapwing Nimbus", brand: "Lapwing", class: VehicleClass::Plane, price: 1_650_000, seats: 0, top_speed_mph: 0 },
+];
+
+/// What the vehicle of this model needs around it, if it is a boat or an aircraft.
+pub fn craft_of(model_hash: u64) -> Option<Craft> {
+    BOATS_AND_AIRCRAFT.iter().find(|offer| offer.model_hash == model_hash)?.class.craft()
+}
 
 /// Real GTA VI `1.0.2.1` Leonida automotive dealership & showroom locations.
 pub const DEFAULT_DEALERS: &[DealerLocation] = &[

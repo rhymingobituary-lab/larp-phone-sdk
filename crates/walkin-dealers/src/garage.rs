@@ -1,4 +1,4 @@
-//! Unlimited per-save persistent owned vehicle fleet (`My Cars`) for `Leonida Super Autos`.
+//! Unlimited per-save persistent owned vehicle fleet (`My Garage` on the phone) for `Leonida Super Autos`.
 //!
 //! Backed by `larp-native`'s atomic [`SidecarStore`] so purchased vehicles are never lost on
 //! save reload and never constrained by GTA VI's 3-slot vanilla shop storage cap.

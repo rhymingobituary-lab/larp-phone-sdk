@@ -103,10 +103,10 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 | DLL | In-Phone App | Summary | Inspired By |
 | --- | --- | --- | --- |
-| `larp_career_garage.dll` | **WageSlave** and **Lüser** | WageSlave: mail, truck and car delivery, a showroom with new stock every day, boats/aircraft, garage. Lüser: taxi rides with real passengers and Lüser Eats food runs | [Dispatch Life](https://github.com/HUKZSH/Dispatch-Life) by **HUKZSH** |
+| `larp_career_garage.dll` | **WageSlave** and **Lüser** | WageSlave: mail, truck and car delivery. Lüser: taxi rides with real passengers and Lüser Eats food runs | [Dispatch Life](https://github.com/HUKZSH/Dispatch-Life) by **HUKZSH** |
 | `larp_rent_businesses.dll` | **BuckMe Foreclosures** | 511 shop map pins with the Rent Mod v1.0 catalog, daily BuckMe rent, phone app (`Mine`/`Nearby`/`For Sale`/`Settings`) | [Rent Mod](https://github.com/extralifemike/gta6-rent-mod) by **extralifemike** |
 | `larp_homes.dll` | **Homestead** | Phone shortcut to the original Homestead menu. Requires the separately installed Homestead mod and default keyboard controls. | [Homestead](https://git.gtahub.st/seven/homestead) by **svnvs / seven** |
-| `larp_walkin_dealers.dll` | **Leonida Super Autos** | 44 binary-verified vehicles, 6 Leonida showrooms (walk-in stand scan + catalog), BuckMe payment, local vehicle spawning | [ViceDealerships](https://gta6-mods.fr/en/vicedealerships-buy-cars-at-dealerships-in-world-story-save/) |
+| `larp_walkin_dealers.dll` | **Leonida Super Autos** | Cars and motorcycles from 6 Leonida showrooms (walk in, or order by phone), boats and aircraft, and a garage that delivers what you own for free | [ViceDealerships](https://gta6-mods.fr/en/vicedealerships-buy-cars-at-dealerships-in-world-story-save/) |
 | `larp_police_response.dll` | *(Automatic)* | Holds police back (360s by default) when a free-roam crime starts among known gang members; never during missions or from 4 wanted stars up | [Police Response Time](https://github.com/viper-mods/mod-police-response-time) by **viper-mods** (GPL-3.0+) |
 | `larp_h4x0rsrus.dll` | **H4x0rsRus** *(Optional)* | Black-and-green `>_` terminal sandbox app: **Banks** (*"H4ck the banks!"* `+$10k/$50k/$100k/$1M` to BuckMe Bank only), **HAARP** (*"H4ck the planet!"* weather control), **Police** (*"H4ck the Police!"* clear / Never Wanted) | Original (`rhymingobituary-lab`) |
 

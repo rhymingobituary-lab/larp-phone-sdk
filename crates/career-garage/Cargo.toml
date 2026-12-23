@@ -3,7 +3,7 @@ name = "career-garage"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Standalone LarpCity jobs, showrooms, and garage DLL for GTA VI 1.0.2.1"
+description = "Standalone LarpCity jobs DLL for GTA VI 1.0.2.1"
 
 [lib]
 name = "larp_career_garage"

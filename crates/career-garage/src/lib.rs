@@ -1,8 +1,7 @@
-//! Standalone LarpCity Jobs, Showrooms & Garage mod (`larp_career_garage.dll`).
+//! Standalone LarpCity jobs mod: WageSlave and Lüser (`larp_career_garage.dll`).
 
 pub mod carry;
 pub mod fare;
-pub mod garage;
 pub mod jobs;
 pub mod menu;
 pub mod messages;
@@ -12,13 +11,9 @@ pub mod pay;
 pub mod progress;
 pub mod reactions;
 pub mod shift;
-pub mod showrooms;
 pub mod venues;
 
-use larp_native::money::MoneyJournal;
-use larp_native::ui::ModNamespace;
 
-use crate::garage::Garage;
 use crate::jobs::JobKind;
 use crate::menu::CareerMenu;
 use crate::progress::Progress;
@@ -27,8 +22,6 @@ use crate::shift::{JobAction, SavedCharacterAppearance, Shift, ShiftError, Shift
 pub struct CareerMod {
     pub menu: CareerMenu,
     pub progress: Progress,
-    pub garage: Garage,
-    pub journal: MoneyJournal,
     pub active_shift: Option<Shift>,
 }
 
@@ -43,8 +36,6 @@ impl CareerMod {
         Self {
             menu: CareerMenu::new(),
             progress: Progress::new(),
-            garage: Garage::new(),
-            journal: MoneyJournal::new(ModNamespace::CareerGarage),
             active_shift: None,
         }
     }
@@ -88,6 +79,7 @@ mod win_entry {
     use crate::fare;
     use crate::carry::{in_front_of_till, is_on_level, near_the_door, Cargo, Carry, CarryChange, Seen, Spot};
     use larp_native::bank::LiveBank;
+    use larp_native::ui::ModNamespace;
     use larp_native::gps;
     use larp_native::image::GameImage;
     use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker, KeyCode};
@@ -105,7 +97,7 @@ mod win_entry {
     use larp_native::plate::LivePlates;
     use larp_native::prop::{CarriedProp, LiveProps, Place};
     use larp_native::save::{SaveIdentity, SidecarStore};
-    use larp_native::spawn::{is_live_vehicle, keep_vehicle, LiveVehicleSpawner, register_owned_vehicle, release_vehicle, set_theirs_to_use, SpawnSubmitResult, vehicles_near};
+    use larp_native::spawn::{is_live_vehicle, keep_vehicle, LiveVehicleSpawner, release_vehicle, set_theirs_to_use, SpawnSubmitResult, vehicles_near};
     use larp_native::staging::StagedVehicle;
     use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
@@ -121,7 +113,6 @@ mod win_entry {
     const SPAWN_RETRIES: u8 = 2;
     /// How long the game may take over the extra parts.
     const DRESS_UP_MS: i32 = 1_000;
-    const NO_DELIVERY_PARKING: &str = "No free parking. It is in your garage";
 
     /// What food is carried in, best first: a fast food bag (`prop_am_food_bag_m_01b`), then the
     /// grocery bag made for the player to carry (`prop_am_con_bag_player_grocery_01a`).
@@ -175,20 +166,7 @@ mod win_entry {
         placement: VehiclePlacement,
         label: String,
         deadline_ms: i32,
-        /// Spawns the current [`VenuePickupStage`]'s work vehicle, which is announced on arrival
-        /// rather than on delivery.
-        for_stage: bool,
         preset_hash: Option<u32>,
-    }
-
-    const NO_DELIVERY: &str = "Vehicle delivery is not available on this game build";
-
-    /// A vehicle the player owns, spawned but not yet found and registered to them.
-    struct OwnedDelivery {
-        model_hash: u64,
-        pos: [f32; 3],
-        label: String,
-        vehicle: StagedVehicle,
     }
 
     /// Part slots logged once a work vehicle settles; all empty would mean it has no body.
@@ -300,7 +278,6 @@ mod win_entry {
         glass: PhoneGlassRenderer,
         logged_first_tick: bool,
         pending_spawns: VecDeque<PendingVehicleSpawn>,
-        owned_deliveries: Vec<OwnedDelivery>,
         venue_stage: Option<VenuePickupStage>,
         food: Option<FoodRun>,
         /// The marker once it was moved to a road, and when to look for one next.
@@ -531,7 +508,7 @@ mod win_entry {
 
     /// Drops the shift's work vehicle: cancels its spawn, or hands it back to the game.
     fn retire_work_vehicle(st: &mut LiveState, stolen: bool) {
-        st.pending_spawns.retain(|req| !req.for_stage);
+        st.pending_spawns.clear();
         if let Some(vs) = st.venue_stage.take() {
             let staged = vs.vehicle.handle().map(|veh| (veh, vs.spec.model_hash));
             st.pending_releases.extend(staged.map(|(veh, model)| (veh, model, stolen)));
@@ -1159,111 +1136,14 @@ mod win_entry {
         }
     }
 
-    /// Buys `offer` into the garage and queues its delivery.
-    #[allow(clippy::too_many_arguments)]
-    fn buy_vehicle(
-        ctx: GameContext,
-        rt: &LiveRuntime,
-        st: &mut LiveState,
-        offer: crate::showrooms::VehicleOffer,
-        mission_active: bool,
-        save_id: SaveIdentity,
-        pos: [f32; 3],
-        heading: f32,
-        now_ms: i32,
-    ) {
-        if rt.spawner.is_none() {
-            post_note(rt, NO_DELIVERY);
-            return;
-        }
-        let Some(balance) = rt.bank.and_then(|b| unsafe { b.read_bank_balance() }) else {
-            post_note(rt, &refusal_message(None));
-            return;
-        };
-        let ms = &mut st.mod_state;
-        let bought = ms.garage.purchase(
-            &mut ms.journal,
-            save_id,
-            offer,
-            balance,
-            mission_active,
-            |price| rt.bank.and_then(|b| unsafe { b.apply_bank_delta(-(price as i64)) }),
-        );
-        match bought {
-            Ok(stored) => {
-                let _ = ms.garage.save(&st.store, save_id, save_id);
-                post_note(rt, &format!("Bought {} for ${}", stored.display_name, offer.price));
-                if !queue_owned_delivery(ctx, rt, st, &stored, pos, heading, now_ms) {
-                    post_note(rt, NO_DELIVERY_PARKING);
-                }
-            }
-            Err(err) => {
-                let reason = match &err {
-                    crate::garage::GarageError::Money(money) => Some(money),
-                    _ => None,
-                };
-                post_note(rt, &refusal_message(reason));
-            }
-        }
-    }
-
-    fn queue_owned_delivery(
-        ctx: GameContext,
-        rt: &LiveRuntime,
-        st: &mut LiveState,
-        stored: &crate::garage::StoredVehicle,
-        player: [f32; 3],
-        heading: f32,
-        now_ms: i32,
-    ) -> bool {
-        let placement = if stored.domain == crate::showrooms::VehicleDomain::Car {
-            parking::for_delivery(ctx, &rt.registry, rt.parking.as_ref(), player, heading, stored.model_hash)
-        } else {
-            Some(parking::ahead_of(player, heading, 5.0))
-        };
-        let Some(placement) = placement else {
-            return false;
-        };
-        st.pending_spawns.push_back(PendingVehicleSpawn {
-            model_hash: stored.model_hash,
-            placement,
-            label: stored.display_name.clone(),
-            deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
-            for_stage: false,
-            preset_hash: None,
-        });
-        true
-    }
-
     /// Takes the next spawn request, leaving those whose model is still being looked for: two new
     /// vehicles of one model could not be told apart.
     fn next_spawn(st: &mut LiveState) -> Option<PendingVehicleSpawn> {
         let staged = st.venue_stage.as_ref().filter(|vs| vs.vehicle.is_searching());
         let next = st.pending_spawns.iter().position(|req| {
             staged.is_none_or(|vs| vs.spec.model_hash != req.model_hash)
-                && st.owned_deliveries.iter().all(|d| d.model_hash != req.model_hash)
         })?;
         st.pending_spawns.remove(next)
-    }
-
-    /// Finds delivered vehicles and registers them to the player.
-    fn register_owned_deliveries(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, now_ms: i32) {
-        st.owned_deliveries.retain_mut(|delivery| {
-            if delivery.vehicle.gave_up(now_ms) {
-                post_note(rt, &format!("{} went missing. It is still in your garage", delivery.label));
-                return false;
-            }
-            let found = vehicles_near(ctx, &rt.registry, delivery.pos, delivery.model_hash, delivery.vehicle.is_hard_to_find(now_ms))
-                .into_iter()
-                .find(|&veh| delivery.vehicle.found(veh, now_ms));
-            let Some(veh) = found else {
-                return true;
-            };
-            let ok = register_owned_vehicle(ctx, &rt.registry, veh);
-            rt.logger.info(&format!("registered {} (owned+not_stolen+tracked={ok})", delivery.label));
-            post_note(rt, &format!("{} delivered nearby", delivery.label));
-            false
-        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1417,14 +1297,6 @@ mod win_entry {
             ctx.call(&rt.registry, hashes::IS_PLAYER_DEAD, &[NativeValue::Int(0)]),
             Ok(NativeValue::Bool(true))
         );
-        let heading = match ctx.call(
-            &rt.registry,
-            hashes::GET_ENTITY_HEADING,
-            &[NativeValue::Handle(ped_handle)],
-        ) {
-            Ok(NativeValue::Float(h)) => h,
-            _ => 0.0,
-        };
         let now_ms = match ctx.call(&rt.registry, hashes::GET_GAME_TIMER, &[]) {
             Ok(NativeValue::Int(t)) => t,
             _ => 0,
@@ -1447,7 +1319,7 @@ mod win_entry {
             st.waypoint.forget_players();
             st.work_vehicle = None;
             st.pending_releases.clear();
-            st.pending_spawns.retain(|req| !req.for_stage);
+            st.pending_spawns.clear();
             if st.mod_state.active_shift.take().is_some() {
                 clear_mission_nav(ctx, &rt.registry, &mut st);
                 st.mod_state.sync_shift();
@@ -1550,7 +1422,7 @@ mod win_entry {
                     let has_food = st.food.as_ref().is_none_or(|food| food.carry.is_with_player());
                     let mut order_first = false;
                     let mut new_dress_up = None;
-                    let stage_spawn_pending = st.pending_spawns.iter().any(|r| r.for_stage);
+                    let stage_spawn_pending = !st.pending_spawns.is_empty();
                     let job = st.mod_state.active_shift.as_ref().map(|s| s.job);
                     if let Some(ref mut vs) = st.venue_stage {
                         let dx = player_pos[0] - vs.staged_pos[0];
@@ -1589,7 +1461,6 @@ mod win_entry {
                                 placement,
                                 label: vs.spec.display_name.to_string(),
                                 deadline_ms: now_ms.saturating_add(SPAWN_TIMEOUT_MS),
-                                for_stage: true,
                                 preset_hash: None,
                             });
                             rt.logger.info(&format!(
@@ -1837,42 +1708,31 @@ mod win_entry {
         let mut spawn = rt.spawner.zip(next_spawn(&mut st));
         if let Some((_, req)) = &mut spawn {
             if req.placement.became_occupied(ctx, &rt.registry, rt.parking.as_ref()) {
-                let placement = if req.for_stage {
-                    st.venue_stage
-                        .as_mut()
-                        .and_then(|vs| work_vehicle_placement(ctx, rt, vs, player_pos, now_ms).ok())
-                } else {
-                    parking::for_delivery(
-                        ctx, &rt.registry, rt.parking.as_ref(), player_pos, heading, req.model_hash,
-                    )
-                };
+                let placement = st
+                    .venue_stage
+                    .as_mut()
+                    .and_then(|vs| work_vehicle_placement(ctx, rt, vs, player_pos, now_ms).ok());
                 match placement {
                     Some(placement) => {
                         req.placement = placement;
-                        if req.for_stage {
-                            if let Some(vs) = st.venue_stage.as_mut() {
-                                vs.staged_pos = placement.pos;
-                            }
-                            if awaited_food(&st).is_none() {
-                                set_marker(ctx, rt, &mut st, placement.pos, true);
-                            }
+                        if let Some(vs) = st.venue_stage.as_mut() {
+                            vs.staged_pos = placement.pos;
+                        }
+                        if awaited_food(&st).is_none() {
+                            set_marker(ctx, rt, &mut st, placement.pos, true);
                         }
                     }
                     None => {
-                        if req.for_stage {
-                            if let Some(vs) = st.venue_stage.as_mut() {
-                                // Look again at once, with the marker back on the venue.
-                                vs.spawn_queued = false;
-                                vs.retry_at_ms = now_ms;
-                                let venue = vs.venue.pos;
-                                vs.staged_pos = [venue.x, venue.y, venue.z];
-                                let marker = vs.staged_pos;
-                                if awaited_food(&st).is_none() {
-                                    set_marker(ctx, rt, &mut st, marker, true);
-                                }
+                        if let Some(vs) = st.venue_stage.as_mut() {
+                            // Look again at once, with the marker back on the venue.
+                            vs.spawn_queued = false;
+                            vs.retry_at_ms = now_ms;
+                            let venue = vs.venue.pos;
+                            vs.staged_pos = [venue.x, venue.y, venue.z];
+                            let marker = vs.staged_pos;
+                            if awaited_food(&st).is_none() {
+                                set_marker(ctx, rt, &mut st, marker, true);
                             }
-                        } else {
-                            post_note(rt, NO_DELIVERY_PARKING);
                         }
                         spawn = None;
                     }
@@ -1888,23 +1748,12 @@ mod win_entry {
             } {
                 SpawnSubmitResult::Queued(id) => {
                     rt.logger.info(&format!(
-                        "spawned {} at ({:.1},{:.1},{:.1}) queue_id={} for_stage={} parking_bay={} preset={:#x}",
-                        req.label, pos[0], pos[1], pos[2], id, req.for_stage,
+                        "spawned {} at ({:.1},{:.1},{:.1}) queue_id={} parking_bay={} preset={:#x}",
+                        req.label, pos[0], pos[1], pos[2], id,
                         req.placement.is_parking_bay(), req.preset_hash.unwrap_or(0)
                     ));
-                    if req.for_stage {
-                        if let Some(vs) = st.venue_stage.as_mut() {
-                            vs.vehicle.spawned(now_ms, already_there);
-                        }
-                    } else {
-                        let mut vehicle = StagedVehicle::default();
-                        vehicle.spawned(now_ms, already_there);
-                        st.owned_deliveries.push(OwnedDelivery {
-                            model_hash: req.model_hash,
-                            pos,
-                            label: req.label,
-                            vehicle,
-                        });
+                    if let Some(vs) = st.venue_stage.as_mut() {
+                        vs.vehicle.spawned(now_ms, already_there);
                     }
                 }
                 SpawnSubmitResult::StreamingModel | SpawnSubmitResult::QueueBusy
@@ -1914,15 +1763,8 @@ mod win_entry {
                 }
                 other => {
                     rt.logger.warn(&format!("spawn {} failed: {other:?}", req.label));
-                    if !req.for_stage {
-                        post_note(rt, &format!("{} could not be delivered. It is still in your garage", req.label));
-                    }
                 }
             }
-        }
-
-        if in_world && is_playing {
-            register_owned_deliveries(ctx, rt, &mut st, now_ms);
         }
 
         if in_world {
@@ -2047,34 +1889,6 @@ mod win_entry {
                 }
             }
             menu::MenuAction::EndShift => end_shift_unpaid(ctx, rt, &mut st, messages::ENDED_EARLY),
-            menu::MenuAction::BuyShowroomCar(idx) => {
-                let stock = crate::showrooms::Showroom::stock(
-                    crate::showrooms::ShowroomId::ViceCityCasinoLot,
-                    crate::showrooms::RealDate::today(),
-                );
-                if let Some(&offer) = stock.get(idx) {
-                    buy_vehicle(ctx, rt, &mut st, offer, mission_active, save_id, player_pos, heading, now_ms);
-                }
-            }
-            menu::MenuAction::BuyWaterOrAir(idx) => {
-                if let Some(&offer) = crate::showrooms::WATER_AND_AIR_CATALOG.get(idx) {
-                    buy_vehicle(ctx, rt, &mut st, offer, mission_active, save_id, player_pos, heading, now_ms);
-                }
-            }
-            menu::MenuAction::RetrieveGarageVehicle(idx) => {
-                let vehicles = st.mod_state.garage.vehicles();
-                if rt.spawner.is_none() {
-                    post_note(rt, NO_DELIVERY);
-                } else if let Some(v) = vehicles.get(idx % vehicles.len().max(1)).cloned() {
-                    if queue_owned_delivery(ctx, rt, &mut st, &v, player_pos, heading, now_ms) {
-                        post_note(rt, &format!("Retrieving {} from garage...", v.display_name));
-                    } else {
-                        post_note(rt, NO_DELIVERY_PARKING);
-                    }
-                } else {
-                    post_note(rt, "Garage is empty - buy a vehicle first");
-                }
-            }
             menu::MenuAction::ToggleJobPanel(_)
             | menu::MenuAction::ToggleReactions(_)
             | menu::MenuAction::SetMultiplier(_) => {
@@ -2116,7 +1930,7 @@ mod win_entry {
                 let active_tab = st.mod_state.menu.active_tab();
                 let is_luser = st.mod_state.menu.app == menu::PhoneApp::Luser;
                 let tabs: &[&str] =
-                    if is_luser { &["Lüser", "Lüser Eats", "Settings"] } else { &["Jobs", "Cars", "Air/Sea", "Garage", "Cfg"] };
+                    if is_luser { &["Lüser", "Lüser Eats", "Settings"] } else { &["Jobs", "Settings"] };
                 let tabs = tabs.iter().map(|&tab| tab.into()).collect();
                 let mut snap = PhoneScreenSnapshot::from_ui_panel(&panel, clock, bal, tabs, active_tab);
                 if is_luser {
@@ -2180,9 +1994,6 @@ mod win_entry {
         let store = SidecarStore::new(store_root);
         let mut mod_state = CareerMod::new();
         let save_id = SaveIdentity { slot: 1, generation: 1 };
-        if let Ok(loaded_garage) = Garage::load(&store, save_id) {
-            mod_state.garage = loaded_garage;
-        }
         if let Ok(loaded_progress) = Progress::load(&store, save_id) {
             mod_state.progress = loaded_progress;
         }
@@ -2205,7 +2016,6 @@ mod win_entry {
                 glass: PhoneGlassRenderer::new(),
                 logged_first_tick: false,
                 pending_spawns: VecDeque::new(),
-                owned_deliveries: Vec::new(),
                 venue_stage: None,
                 food: None,
                 roadside_marker: None,
