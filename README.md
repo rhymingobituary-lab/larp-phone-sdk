@@ -78,6 +78,9 @@ Screenshots from the current LarpCity test build. Select an image to open it at 
     <td align="center"><a href="docs/images/outtake-32-bikes.jpg"><img src="docs/images/outtake-32-bikes.jpg" alt="Two long rows of 32 dirt bikes filling a road" width="420" /></a><br>Looking for the right delivery bike. These were all the same one</td>
     <td align="center"><a href="docs/images/outtake-boat.jpg"><img src="docs/images/outtake-boat.jpg" alt="A speedboat lying across the road behind a row of motorcycles" width="420" /></a><br>The list of motorcycles had a speedboat in it</td>
   </tr>
+  <tr>
+    <td align="center" colspan="2"><a href="docs/images/outtake-airmule.jpg"><img src="docs/images/outtake-airmule.jpg" alt="An airport shuttle train standing on a grass verge while the player walks past" width="560" /></a><br>The Airmule was for sale as a plane. It is an airport train</td>
+  </tr>
 </table>
 
 </details>
