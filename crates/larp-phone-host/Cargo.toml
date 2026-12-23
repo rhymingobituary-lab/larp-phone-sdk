@@ -11,5 +11,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 larp-native = { path = "../larp-native" }
 
+[dev-dependencies]
+larp-phone-sdk = { path = "../../sdk/larp-phone/rust/larp-phone-sdk" }
+
 [lints]
 workspace = true

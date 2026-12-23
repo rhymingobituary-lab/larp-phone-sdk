@@ -13,6 +13,13 @@
  *   Back (`Ctrl`/`Backspace`/`Esc`/`B` — returns cleanly to the home grid without putting
  *   the phone away), and Tab switching (`Left`/`Right`/`LB`/`RB`).
  * - Shares one hook hub across all installed mods with zero hook conflicts.
+ * - Phone notification cards, BuckMe charges and payments, and small saved records.
+ *
+ * Call from any thread. Whatever touches the game (drawing, cards, money) is kept by the host and
+ * carried out on the game's own thread, a frame or so later. A `1` from a drawing call means the
+ * screen was taken, not that it is on the glass yet. Draw only after `set_app_open(handle, 1)`.
+ * While your app is on the phone, other mods do not act on the buttons; while the game is paused or
+ * loading, `poll_input` returns 0. Handles are not a security boundary: a mod is native code.
  */
 
 #ifndef LARP_PHONE_H
@@ -36,6 +43,23 @@ extern "C" {
 #define LARP_PHONE_INPUT_BACK     (1u << 5) /* Ctrl / Backspace / Esc / Gamepad B */
 #define LARP_PHONE_INPUT_TAB_PREV (1u << 6) /* Q / Gamepad LB */
 #define LARP_PHONE_INPUT_TAB_NEXT (1u << 7) /* E / Gamepad RB */
+
+/* What became of a charge or payment (`poll_money`). */
+#define LARP_PHONE_MONEY_UNKNOWN    0u /* no such request of this app's */
+#define LARP_PHONE_MONEY_PENDING    1u /* not carried out yet: ask again shortly */
+#define LARP_PHONE_MONEY_DONE       2u
+#define LARP_PHONE_MONEY_NOT_ENOUGH 3u
+#define LARP_PHONE_MONEY_BLOCKED    4u /* story mission, or the player is not in control */
+#define LARP_PHONE_MONEY_NO_BALANCE 5u /* the balance could not be read */
+#define LARP_PHONE_MONEY_REFUSED    6u /* the bank would not move it */
+#define LARP_PHONE_MAX_MONEY        1000000000u
+
+/* `load_record` results. */
+#define LARP_PHONE_LOAD_FAILED    0u
+#define LARP_PHONE_LOAD_OK        1u
+#define LARP_PHONE_LOAD_NOT_FOUND 2u
+#define LARP_PHONE_LOAD_TOO_SMALL 3u
+#define LARP_PHONE_MAX_RECORD_BYTES 65536u
 
 typedef struct LarpPhoneRowC {
     const char* title;    /* Required UTF-8 primary title */
@@ -90,7 +114,9 @@ typedef struct LarpPhoneApiV1 {
      * - `icon_rgba_128x128`: Optional 128*128*4 RGBA8 pixel buffer, or NULL to auto-generate
      *   a crisp circular badge using `accent_top_rgb` / `accent_bottom_rgb`.
      * - `order`: Sort order relative to other third-party apps (lower appears earlier).
-     * Returns a non-zero app handle (6..32), or 0 if not ready / full.
+     * The name (up to 48 bytes) also names your saved records, so keep it the same between versions.
+     * Returns a non-zero app handle (6..32), or 0 if not ready, full, the name is already taken, or
+     * it has no Latin letter or digit for a card to show.
      */
     uint8_t (*register_app)(
         const char*    name_utf8,
@@ -125,6 +151,44 @@ typedef struct LarpPhoneApiV1 {
 
     /* Renders a native GTA VI launch splash screen directly onto the 3D phone glass. */
     uint8_t (*render_splash_screen)(uint8_t handle, const LarpPhoneSplashC* desc);
+
+    /* Added after the functions above. `struct_size` says whether a host has them. */
+
+    /*
+     * Posts a phone notification card titled with your app's name; about two lines of 25 characters
+     * show. Your app need not be open. Cards are spaced 2 s apart; 0 if 4 are already waiting.
+     */
+    uint8_t (*post_card)(uint8_t handle, const char* body_utf8);
+
+    /* Writes the BuckMe bank balance and returns 1, or returns 0 if it cannot be read. */
+    uint8_t (*read_bank_balance)(uint64_t* balance_out);
+
+    /*
+     * Asks to take `amount` from (charge) or add it to (payment) the BuckMe bank. Returns a request
+     * number, or 0 if the amount is 0 or too large, or your last request is still waiting.
+     * Every movement posts a card with your app's name, the amount and `reason_utf8` (may be NULL),
+     * and is logged. Nothing moves during story missions. One movement per app per second.
+     */
+    uint32_t (*request_charge)(uint8_t handle, uint32_t amount, const char* reason_utf8);
+    uint32_t (*request_payment)(uint8_t handle, uint32_t amount, const char* reason_utf8);
+
+    /* LARP_PHONE_MONEY_* for your latest request. */
+    uint32_t (*poll_money)(uint8_t handle, uint32_t request);
+
+    /*
+     * A record of your app's own, kept on disk and shared by all story saves. `record_utf8` is
+     * 1..32 of a-z 0-9 - _. Up to 32 records of LARP_PHONE_MAX_RECORD_BYTES each. Returns 1 on success.
+     */
+    uint8_t (*save_record)(uint8_t handle, const char* record_utf8, const uint8_t* data, uint32_t len);
+
+    /* LARP_PHONE_LOAD_*. `len_out` (may be NULL) receives the record's size, or 0. */
+    uint32_t (*load_record)(
+        uint8_t     handle,
+        const char* record_utf8,
+        uint8_t*    buf,
+        uint32_t    cap,
+        uint32_t*   len_out
+    );
 } LarpPhoneApiV1;
 
 typedef const LarpPhoneApiV1* (*larp_phone_get_api_v1_fn)(void);

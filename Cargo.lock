@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "larp-coffee-club"
+version = "0.1.0"
+dependencies = [
+ "larp-phone-sdk",
+]
+
+[[package]]
 name = "larp-native"
 version = "0.1.0"
 
@@ -32,7 +39,12 @@ name = "larp-phone-host"
 version = "0.1.0"
 dependencies = [
  "larp-native",
+ "larp-phone-sdk",
 ]
+
+[[package]]
+name = "larp-phone-sdk"
+version = "0.1.0"
 
 [[package]]
 name = "police-response"

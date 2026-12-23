@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/larp-native",
     "crates/larp-phone-host",
+    "sdk/larp-phone/rust/larp-phone-sdk",
+    "sdk/larp-phone/examples/coffee_club",
     "crates/walkin-dealers",
     "crates/rent-businesses",
     "crates/career-garage",
