@@ -9,11 +9,12 @@ use larp_native::input::{sample_live_key_mask, KeyCode};
 use larp_native::log::ModLogger;
 use larp_native::native::{hashes, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
 use larp_native::native_phone::SharedNativePhone;
+use larp_native::notify::LiveNotifier;
 use larp_native::story::LiveStory;
 use larp_native::tick::{GameContext, TickRegistration};
 use larp_native::ui::ModNamespace;
 
-use crate::launch_flow::{open_homestead, GameControls, Key, State};
+use crate::launch_flow::{on_select, open_homestead, GameControls, Key, Selected, State, NOT_INSTALLED};
 
 // HUD screen table and visibility fields from VISE's 1.0.2.1 pause-menu research
 // (MIT, see THIRD-PARTY.md). Read the displayed screen, since the simulation's
@@ -257,6 +258,7 @@ struct Runtime {
     game_frame: usize,
     registry: NativeRegistry,
     story: LiveStory,
+    notifier: Option<LiveNotifier>,
     launching: AtomicBool,
     logger: ModLogger,
     _tick: TickRegistration,
@@ -278,19 +280,24 @@ fn on_live_tick(ctx: GameContext) {
     // The bridge opened the app on Select and disabled input. This tile has no
     // screen of its own. Always release its ownership, even when launch is refused.
     rt.phone.set_app_open_handle(rt.handle, false);
-    if rt.story.mission_active()
-        || !matches!(
-            ctx.call(
-                &rt.registry,
-                hashes::IS_PLAYER_PLAYING,
-                &[NativeValue::Int(0)]
-            ),
-            Ok(NativeValue::Bool(true))
-        )
-    {
-        rt.logger
-            .info("Homestead shortcut is available in free roam");
-        return;
+    let is_playing =
+        ctx.call(&rt.registry, hashes::IS_PLAYER_PLAYING, &[NativeValue::Int(0)]) == Ok(NativeValue::Bool(true));
+    match on_select(is_homestead_loaded(), is_playing && !rt.story.mission_active()) {
+        Selected::Open => {}
+        Selected::NotNow => {
+            rt.logger
+                .info("Homestead shortcut is available in free roam");
+            return;
+        }
+        Selected::SayNotInstalled => {
+            // SAFETY: this runs inside a validated script tick.
+            let posted = rt
+                .notifier
+                .is_some_and(|n| unsafe { n.post_mobile_card("Homestead", NOT_INSTALLED, 6.5) });
+            rt.logger
+                .info(&format!("Homestead is not installed (told: {posted})"));
+            return;
+        }
     }
     let Some(frame) = read_bytes(rt.game_frame).map(u32::from_le_bytes) else {
         rt.logger
@@ -350,13 +357,15 @@ fn icon() -> Vec<u8> {
     pixels
 }
 
+/// Asked anew each time, as mods load in any order.
+fn is_homestead_loaded() -> bool {
+    let module_name: Vec<u16> = "homestead.dll\0".encode_utf16().collect();
+    // SAFETY: the name is a wide string that ends in 0.
+    !unsafe { GetModuleHandleW(module_name.as_ptr()) }.is_null()
+}
+
 pub(crate) fn start_dll(image: GameImage) {
     let logger = ModLogger::open(ModNamespace::Homes);
-    let module_name: Vec<u16> = "homestead.dll\0".encode_utf16().collect();
-    if unsafe { GetModuleHandleW(module_name.as_ptr()) }.is_null() {
-        logger.warn("Homestead DLL is unavailable; phone shortcut disabled");
-        return;
-    }
     let Some(pause_screen) = PauseScreen::bind(&image) else {
         logger.warn("pause screen cannot be identified in this title image");
         return;
@@ -413,6 +422,7 @@ pub(crate) fn start_dll(image: GameImage) {
         game_frame: base + GAME_FRAME_RVA,
         registry,
         story,
+        notifier: LiveNotifier::bind(&image),
         launching: AtomicBool::new(false),
         logger,
         _tick: tick,

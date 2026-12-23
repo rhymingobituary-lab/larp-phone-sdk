@@ -1,5 +1,24 @@
 //! The phone tile follows the normal game controls to open Homestead's directory.
 
+/// Shown on a card when the tile is selected without Homestead.
+pub(crate) const NOT_INSTALLED: &str = "Needs the Homestead mod. See the readme to install";
+
+/// What selecting the tile does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selected {
+    SayNotInstalled,
+    NotNow,
+    Open,
+}
+
+pub(crate) fn on_select(is_installed: bool, is_free_roam: bool) -> Selected {
+    match (is_installed, is_free_roam) {
+        (false, _) => Selected::SayNotInstalled,
+        (true, false) => Selected::NotNow,
+        (true, true) => Selected::Open,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
     Back,
@@ -99,6 +118,22 @@ mod tests {
             self.keys.borrow_mut().push(key);
             true
         }
+    }
+
+    #[test]
+    fn without_homestead_the_tile_says_what_is_missing_and_presses_nothing() {
+        assert_eq!(on_select(false, true), Selected::SayNotInstalled);
+        assert_eq!(on_select(false, false), Selected::SayNotInstalled, "also in a mission");
+        assert_eq!(on_select(true, true), Selected::Open);
+        assert_eq!(on_select(true, false), Selected::NotNow);
+    }
+
+    #[test]
+    fn what_is_missing_fits_on_a_card() {
+        // A card shows about two lines of 25 characters.
+        let (what, how) = NOT_INSTALLED.split_once(". ").unwrap();
+        assert!(what.len() < 25 && how.len() <= 25, "{what} / {how}");
+        assert!(what.contains("Homestead mod") && how.contains("readme"));
     }
 
     #[test]
