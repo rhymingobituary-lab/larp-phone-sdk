@@ -109,7 +109,7 @@ impl Police {
     /// called often, so that a case is dropped before the game gives its number to someone else's.
     pub fn note(&mut self, ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
         self.is_about(player);
-        self.drop_over(|case| is_open(ctx, registry, case, true));
+        self.drop_over(|case| is_open(ctx, registry, case));
         let ped = NativeValue::Handle(player);
         if let Ok(NativeValue::Hash(force)) = ctx.call(registry, hashes::GET_LAW_FACTION_OF_PED, &[ped]) {
             self.note_force(force);
@@ -178,7 +178,7 @@ impl Police {
     fn left_open(&self, ctx: GameContext, registry: &NativeRegistry) -> Option<Vec<i32>> {
         let mut open = Vec::new();
         for &case in &self.cases {
-            if is_open(ctx, registry, case, false)? {
+            if is_open(ctx, registry, case)? {
                 open.push(case);
             }
         }
@@ -188,7 +188,7 @@ impl Police {
     /// Closes the cases that are open still, and tells which and whether the game took the call. Only
     /// for a player who should have none.
     pub fn close_cases(&self, ctx: GameContext, registry: &NativeRegistry) -> Vec<(i32, bool)> {
-        let is_left = |case: &i32| is_open(ctx, registry, *case, true) == Some(true);
+        let is_left = |case: &i32| is_open(ctx, registry, *case) == Some(true);
         let close = |case: i32| (case, ctx.call(registry, hashes::DELETE_INCIDENT, &[NativeValue::Int(case)]).is_ok());
         self.cases.iter().copied().filter(is_left).map(close).collect()
     }
@@ -244,10 +244,10 @@ impl Police {
     }
 }
 
-/// Whether this case still goes on, or `None` if the game did not say. With `or_unknown` also one
-/// whose suspect the police do not know.
-fn is_open(ctx: GameContext, registry: &NativeRegistry, case: i32, or_unknown: bool) -> Option<bool> {
-    match ctx.call(registry, hashes::IS_INCIDENT_VALID, &[NativeValue::Int(case), NativeValue::Bool(or_unknown)]) {
+/// Whether this case still goes on, or `None` if the game did not say.
+fn is_open(ctx: GameContext, registry: &NativeRegistry, case: i32) -> Option<bool> {
+    let or_unknown = NativeValue::Bool(true);
+    match ctx.call(registry, hashes::IS_INCIDENT_VALID, &[NativeValue::Int(case), or_unknown]) {
         Ok(NativeValue::Bool(is_open)) => Some(is_open),
         _ => None,
     }

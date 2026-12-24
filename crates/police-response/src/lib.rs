@@ -61,19 +61,19 @@ impl PoliceResponseMod {
         if self.mission.observe(mission_state) || !mission_state.allows_delay() {
             self.controller.cancel_all();
             let _ = self.scenes.cancel_all();
+            self.controller.let_in(handle);
             return Gate::Pass;
         }
 
         if let Some(zone) = self.hideout_exclusion {
             if zone.contains(scene) {
-                // For good, or police on their way would be held up once the player leaves.
-                let _ = self.controller.escalate(handle);
+                self.controller.let_in(handle);
                 return Gate::Pass;
             }
         }
 
         if is_major_crime {
-            let _ = self.controller.escalate(handle);
+            self.controller.let_in(handle);
             return Gate::Pass;
         }
 
@@ -283,8 +283,11 @@ mod win_entry {
             Some(true) => MissionState::InMission,
             None => MissionState::Unknown,
         };
-        // Not known is taken for major: police then come as they would without this mod.
-        let is_major_crime = wanted_level.is_none_or(|level| level >= MAJOR_CRIME_WANTED_LEVEL);
+        let Some(level) = wanted_level else {
+            // Police come as they would without this mod, until the game answers.
+            return Vec::new();
+        };
+        let is_major_crime = level >= MAJOR_CRIME_WANTED_LEVEL;
 
         let scan_due = st.last_gang_scan.is_none_or(|at| timer_ms.wrapping_sub(at) >= GANG_SCAN_MS);
         let undecided = incidents.iter().any(|&id| st.mod_state.controller.can_classify(id));
@@ -394,7 +397,13 @@ mod win_entry {
             if is_dead && !held.is_empty() {
                 rt.logger.info(&format!("the player died: police are no longer held back from {held:?}"));
             }
-            police_hooks::set_held_incidents(if is_dead { &[] } else { &held });
+            let held = if is_dead { Vec::new() } else { held };
+            police_hooks::set_held_incidents(&held);
+            // SAFETY: this is a validated script tick.
+            let sent = unsafe { police_hooks::send_owed(&held, &st.incidents) };
+            if !sent.is_empty() {
+                rt.logger.info(&format!("the hold is over: police sent for to incidents {sent:?}"));
+            }
         } else {
             police_hooks::set_held_incidents(&[]);
         }

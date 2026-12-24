@@ -639,14 +639,9 @@ mod win_entry {
             .bank
             .and_then(|b| unsafe { b.read_bank_balance() })
             .unwrap_or(0);
-        let wanted = match ctx.call(
-            &rt.registry,
-            hashes::GET_PLAYER_WANTED_LEVEL,
-            &[NativeValue::Handle(ped_handle)],
-        ) {
-            Ok(NativeValue::Int(w)) => w,
-            _ => 0,
-        };
+        // Hollow stars too, as these can be cleared as well.
+        let cases = larp_native::police::open_cases(ctx, &rt.registry, ped_handle);
+        let wanted = larp_native::police::stars(ctx, &rt.registry, ped_handle, &cases).unwrap_or(0);
         let screen = st.app.build_screen(bank_bal, wanted);
         if st.last_screen.as_ref() != Some(&screen) {
             let mut uploaded = false;

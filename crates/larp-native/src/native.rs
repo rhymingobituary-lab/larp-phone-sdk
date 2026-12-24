@@ -831,7 +831,7 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         name: "LAW::_GET_WANTED_INCIDENT_FOR_PED",
         rva: 0x03E8_8160,
         expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x65],
-        arg_slots: 4, // ped (2) + police + also ended ones
+        arg_slots: 4, // ped (2) + police + also those of an unknown suspect
         return_kind: ReturnKind::Int,
     },
     NativeSpec {
@@ -847,7 +847,7 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         name: "MISC::IS_INCIDENT_VALID",
         rva: 0x03E8_BD90,
         expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x38, 0x48],
-        arg_slots: 2, // case + also ended ones
+        arg_slots: 2, // case + also that of an unknown suspect
         return_kind: ReturnKind::Bool,
     },
     NativeSpec {

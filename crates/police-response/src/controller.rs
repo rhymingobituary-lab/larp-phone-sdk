@@ -184,6 +184,13 @@ impl Controller {
                 .is_none_or(|&since| self.now_ms.saturating_sub(since) <= CLASSIFY_WINDOW_MS)
     }
 
+    /// Lets police into this incident for good: it is not held any more, nor recognised as a gang one
+    /// later on, or police on their way would be held up again.
+    pub fn let_in(&mut self, handle: u32) {
+        let _ = self.escalate(handle);
+        self.served.insert(handle);
+    }
+
     /// Major-crime escalation immediately opens dispatch for this incident alone.
     pub fn escalate(&mut self, handle: u32) -> Option<Action> {
         let id = self

@@ -127,15 +127,38 @@ fn a_case_that_stays_held_keeps_its_place() {
 #[test]
 fn police_that_were_sent_for_during_the_hold_are_sent_for_after_it() {
     let owed = Owed::new();
+    [7, 7, 9, 11, 0].into_iter().for_each(|id| owed.note(id));
+    assert!(owed.take_due(&[7, 9], &[7, 9, 11]) == [11], "the others are still held");
+    assert!(owed.take_due(&[9], &[7, 9]) == [7]);
+    assert!(owed.take_due(&[9], &[7, 9]).is_empty(), "only once");
+    assert!(owed.take_due(&[], &[8]).is_empty(), "9 is over");
+    assert!(owed.take_due(&[], &[9]).is_empty(), "and another one of that number is owed nothing");
+}
+
+#[test]
+fn police_that_were_called_off_again_are_not_sent() {
+    let owed = Owed::new();
     owed.note(7);
-    owed.note(7);
-    owed.note(9);
-    assert!(!owed.settle(8), "nobody sent for them");
-    assert!(owed.settle(7));
-    assert!(!owed.settle(7), "only once");
-    assert!(owed.settle(9));
-    owed.note(0);
-    assert!(!owed.settle(0), "no case");
+    owed.call_off(7);
+    assert!(owed.take_due(&[], &[7]).is_empty());
+}
+
+#[test]
+fn an_incident_police_were_let_into_is_never_held_later() {
+    let scene = Point::new(400.0, -300.0, 10.0);
+    let gang = [3, 4].map(|handle| NearbyPed { handle, group: RelationshipGroup::GangLittleCuba, position: scene });
+    for (mission, is_major, in_zone) in
+        [(MissionState::InMission, false, false), (MissionState::FreeRoam, true, false), (MissionState::FreeRoam, false, true)]
+    {
+        let mut m = PoliceResponseMod::new(Config::default());
+        let _ = m.tick(10_000, scene, false);
+        m.hideout_exclusion = in_zone.then_some(HideoutExclusionZone { center: scene, radius_m: 60.0 });
+        let first = m.evaluate_dispatch(1, INCIDENT_TYPE_WANTED, true, 5, scene, mission, &gang, is_major);
+        assert_eq!(first, Gate::Pass);
+        m.hideout_exclusion = None;
+        let then = m.evaluate_dispatch(1, INCIDENT_TYPE_WANTED, true, 5, scene, MissionState::FreeRoam, &gang, false);
+        assert_eq!(then, Gate::Pass, "{mission:?} major={is_major} zone={in_zone}");
+    }
 }
 
 #[test]

@@ -90,10 +90,27 @@ impl Owed {
         self.0[0].store(id, Ordering::Release);
     }
 
-    /// Whether they were sent for, which is then no longer owed.
-    pub fn settle(&self, id: u32) -> bool {
-        id != 0
-            && self.0.iter().any(|place| place.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok())
+    pub fn call_off(&self, id: u32) {
+        for place in &self.0 {
+            let _ = place.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    /// The incidents to send police to now that they are no longer held. Those that are over are owed
+    /// nothing, as the game may use their number again.
+    pub fn take_due(&self, held: &[u32], in_progress: &[u32]) -> Vec<u32> {
+        let mut due = Vec::new();
+        for place in &self.0 {
+            let id = place.load(Ordering::Acquire);
+            if id == 0 || held.contains(&id) {
+                continue;
+            }
+            let is_taken = place.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok();
+            if is_taken && in_progress.contains(&id) && !due.contains(&id) {
+                due.push(id);
+            }
+        }
+        due
     }
 }
 
@@ -148,6 +165,20 @@ pub mod live {
     const EXPECTED_RESOLVE_INCIDENT_HANDLE: [u8; 12] = [
         0x81, 0xF9, 0xFF, 0xFF, 0x01, 0x00, 0x74, 0x3D, 0x48, 0x8B, 0x15, 0xC9,
     ];
+    /// The incident of a number, and the lock that the game's script functions take around it.
+    const RVA_FIND_INCIDENT: u32 = 0x0139_7390;
+    const EXPECTED_FIND_INCIDENT: [u8; 16] = [
+        0x56, 0x57, 0x48, 0x8B, 0x15, 0x1F, 0x5B, 0xC9, 0x08, 0x44, 0x8B, 0x42, 0x0C, 0x45, 0x85, 0xC0,
+    ];
+    const RVA_LOCK: u32 = 0x0000_4B40;
+    const EXPECTED_LOCK: [u8; 16] = [
+        0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x69, 0x1C, 0x48,
+    ];
+    const RVA_UNLOCK: u32 = 0x04D9_DAB0;
+    const EXPECTED_UNLOCK: [u8; 16] = [
+        0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75, 0x2A, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+    ];
+    const RVA_LOCK_OBJECT: usize = 0x0AAD_44E0;
     const TRIGGER_DISPATCH_BODY_LEN: usize = 53;
 
     const SERVICE_DISPATCH_TYPE_OFF: usize = 0x08;
@@ -170,6 +201,8 @@ pub mod live {
     type FnSpawnNewResources = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8);
     type FnDt8SpawnCruiser = unsafe extern "C" fn(*mut u8, *mut u8, i32, i32, *mut u8) -> u8;
     type FnTriggerDispatch = unsafe extern "C" fn(*mut u8, u8);
+    type FnFindIncident = unsafe extern "C" fn(u32) -> *mut u8;
+    type FnLock = unsafe extern "C" fn(*mut c_void);
     type FnResolveIncidentHandle = unsafe extern "C" fn(u32) -> *mut u8;
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -191,6 +224,10 @@ pub mod live {
     static ORIG_TRIGGER_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 
     static HELPER_RESOLVE_INCIDENT: AtomicUsize = AtomicUsize::new(0);
+    static HELPER_FIND_INCIDENT: AtomicUsize = AtomicUsize::new(0);
+    static HELPER_LOCK: AtomicUsize = AtomicUsize::new(0);
+    static HELPER_UNLOCK: AtomicUsize = AtomicUsize::new(0);
+    static LOCK_OBJECT: AtomicUsize = AtomicUsize::new(0);
 
     /// Holds police back from exactly these incidents.
     pub fn set_held_incidents(incidents: &[u32]) {
@@ -208,21 +245,38 @@ pub mod live {
         COUNTS[what].fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Has police sent for after all, if the game did so while they were held back.
+    /// Has police sent for after all to the incidents where the game did so during a hold that is over.
+    /// Tells which.
     ///
     /// # Safety
-    /// `incident` is null or live, and not held.
-    unsafe fn settle(incident: *mut u8) {
-        let orig = ORIG_TRIGGER_DISPATCH.load(Ordering::Acquire);
-        if incident.is_null() || orig == 0 {
-            return;
+    /// Only from a validated script tick, where the game's own script functions run.
+    pub unsafe fn send_owed(held: &[u32], in_progress: &[u32]) -> Vec<u32> {
+        let [find, lock, unlock, trigger] =
+            [&HELPER_FIND_INCIDENT, &HELPER_LOCK, &HELPER_UNLOCK, &ORIG_TRIGGER_DISPATCH].map(|at| at.load(Ordering::Acquire));
+        if [find, lock, unlock, trigger].contains(&0) {
+            return Vec::new();
         }
-        let id = unsafe { std::ptr::read_unaligned(incident.add(INCIDENT_ID_OFF) as *const u32) };
-        if OWED.settle(id) {
-            let trigger: FnTriggerDispatch = unsafe { std::mem::transmute(orig) };
-            unsafe { trigger(incident, 1) };
-            count(SENT_FOR_LATER);
-        }
+        let find: FnFindIncident = unsafe { std::mem::transmute(find) };
+        let [lock, unlock]: [FnLock; 2] = unsafe { [std::mem::transmute(lock), std::mem::transmute(unlock)] };
+        let trigger: FnTriggerDispatch = unsafe { std::mem::transmute(trigger) };
+        let object = LOCK_OBJECT.load(Ordering::Acquire) as *mut c_void;
+        let mut due = OWED.take_due(held, in_progress);
+        due.retain(|&id| {
+            // SAFETY: as the game's script functions do it: the lock, the incident by number, its type.
+            unsafe {
+                lock(object);
+                let incident = find(id);
+                let is_wanted = !incident.is_null()
+                    && std::ptr::read_unaligned(incident.add(INCIDENT_TYPE_OFF) as *const i32) == INCIDENT_TYPE_WANTED;
+                if is_wanted {
+                    trigger(incident, 1);
+                }
+                unlock(object);
+                is_wanted
+            }
+        });
+        COUNTS[SENT_FOR_LATER].fetch_add(due.len() as u32, Ordering::Relaxed);
+        due
     }
 
     unsafe fn should_block_incident(incident: *mut u8) -> bool {
@@ -245,8 +299,6 @@ pub mod live {
             count(OFFICERS);
             return 0;
         }
-        // SAFETY: the game passes a live incident, and it was just found not to be held.
-        unsafe { settle(incident) };
         let orig = ORIG_CAN_SPAWN_NOW.load(Ordering::Acquire);
         if orig != 0 {
             let f: FnCanSpawnNow = unsafe { std::mem::transmute(orig) };
@@ -263,13 +315,9 @@ pub mod live {
     ) {
         if !service.is_null() {
             let dt = unsafe { std::ptr::read_unaligned(service.add(SERVICE_DISPATCH_TYPE_OFF) as *const i32) };
-            if is_police_dispatch_type(dt) {
-                if unsafe { should_block_incident(incident) } {
-                    count(RESOURCES);
-                    return;
-                }
-                // SAFETY: as above.
-                unsafe { settle(incident) };
+            if is_police_dispatch_type(dt) && unsafe { should_block_incident(incident) } {
+                count(RESOURCES);
+                return;
             }
         }
         let orig = ORIG_SPAWN_NEW_RESOURCES.load(Ordering::Acquire);
@@ -318,7 +366,7 @@ pub mod live {
                 return;
             }
             // Called off again.
-            let _ = OWED.settle(id);
+            OWED.call_off(id);
         }
         let orig = ORIG_TRIGGER_DISPATCH.load(Ordering::Acquire);
         if orig != 0 {
@@ -360,12 +408,22 @@ pub mod live {
         Ok(tramp_buf as usize)
     }
 
-    /// Verifies the helper RVA and installs all 4 verified police dispatch detours.
+    /// Verifies the helper RVAs and installs all 4 verified police dispatch detours.
     pub fn install_all(image: &GameImage) -> Result<(), HookError> {
         verify_all_police_sites(image)?;
         let p_inc = image
             .check(RVA_RESOLVE_INCIDENT_HANDLE, &EXPECTED_RESOLVE_INCIDENT_HANDLE)
             .map_err(|_| HookError::SignatureMismatch { rva: RVA_RESOLVE_INCIDENT_HANDLE })?;
+        let helpers: [(&AtomicUsize, u32, &[u8]); 3] = [
+            (&HELPER_FIND_INCIDENT, RVA_FIND_INCIDENT, &EXPECTED_FIND_INCIDENT),
+            (&HELPER_LOCK, RVA_LOCK, &EXPECTED_LOCK),
+            (&HELPER_UNLOCK, RVA_UNLOCK, &EXPECTED_UNLOCK),
+        ];
+        for (helper, rva, expected) in helpers {
+            let at = image.check(rva, expected).map_err(|_| HookError::SignatureMismatch { rva })?;
+            helper.store(at.as_ptr() as usize, Ordering::Release);
+        }
+        LOCK_OBJECT.store(image.base().as_ptr() as usize + RVA_LOCK_OBJECT, Ordering::Release);
         HELPER_RESOLVE_INCIDENT.store(p_inc.as_ptr() as usize, Ordering::Release);
 
         let page = unsafe { VirtualAlloc(std::ptr::null_mut(), 4096, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE) } as *mut u8;
