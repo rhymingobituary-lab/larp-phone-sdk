@@ -22,6 +22,8 @@ pub enum KeyCode {
     F6 = 9,
     F7 = 16,
     Space = 17,
+    /// The physical D-pad button, without the phone's stick and shoulder aliases.
+    DpadRight = 18,
     PadConfirmA = 10,
     PadCancelB = 11,
     PadUp = 12,
@@ -301,6 +303,7 @@ pub fn sample_live_key_mask() -> u32 {
             if (b & 0x0001) != 0 || st.gamepad.thumb_ly > 16_384 { mask |= KeyCode::PadUp.bit(); }
             if (b & 0x0002) != 0 || st.gamepad.thumb_ly < -16_384 { mask |= KeyCode::PadDown.bit(); }
             if (b & 0x0004) != 0 || (b & 0x0100) != 0 || st.gamepad.thumb_lx < -16_384 { mask |= KeyCode::PadLeft.bit(); }  // DPAD_LEFT / LB / Left stick
+            if (b & 0x0008) != 0 { mask |= KeyCode::DpadRight.bit(); }
             if (b & 0x0008) != 0 || (b & 0x0200) != 0 || st.gamepad.thumb_lx > 16_384 { mask |= KeyCode::PadRight.bit(); }  // DPAD_RIGHT / RB / Left stick
         }
     }

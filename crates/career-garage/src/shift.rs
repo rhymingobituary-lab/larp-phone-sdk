@@ -213,12 +213,7 @@ impl Shift {
                 let next_stop = stop_index + 1;
                 if next_stop >= self.delivery_count() {
                     self.stage = ShiftStage::Returning;
-                    // Whoever hands the goods over on foot has already parked.
-                    return if self.job.is_hand_delivered() {
-                        Vec::new()
-                    } else {
-                        vec![JobAction::ParkAndGetOut]
-                    };
+                    return vec![JobAction::ParkAndGetOut];
                 }
                 let round = mail::round_for(self.order_index);
                 self.stage = ShiftStage::ToDropoff { stop_index: next_stop };

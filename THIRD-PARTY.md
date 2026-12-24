@@ -60,3 +60,27 @@ The imported table supplies map pins and purchase prices. BuckMe Foreclosures pa
 
 - The names and coordinates of places (`career-garage/src/places.rs`, `venues.rs`, `jobs/`) and the names of vehicles come from VISE's catalogues (MIT, see section 1), which credit [gta6-runtime-hashes](https://github.com/shyncf-source/gta6-runtime-hashes) for the places.
 - The Lüser wordmark (`larp-native/assets/luser_wordmark_256.bin`) is drawn with the [Ubuntu font](https://design.ubuntu.com/font) (Ubuntu Font Licence 1.0). The font itself is not included.
+
+
+## Gang operation map positions
+
+The game-operation centers in `crates/larp-native/src/illegal_operations.rs` are adapted from
+[Open GTA 6 Map by fbritoferreira and contributors][open-map], licensed under
+[CC BY 4.0][cc-by]. The data is pinned to [commit 3ebf856][open-map-data]. Only the gang-operation
+IDs, pin names, and positions were used. Map units were converted to game XY using the
+[documented transform][open-map-coordinates]. This is the source's complete 41-pin category,
+including the Ultimate Edition operation and an additional community-reported weed farm.
+
+The SDK uses a 75 metre circle around each pin plus the game's 3 metre placement allowance.
+The radii are conservatively chosen for spawn placement. OpenRAGE's
+[script names][openrage-programs] and [compound strings][openrage-compounds] corroborate
+the compound naming. The centers were also checked against the 20 hideout-related live map pins
+in [the Xbox 1.0.2.1 runtime dataset][runtime-pins], without bundling that dataset.
+
+[open-map]: https://github.com/fbritoferreira/gta6
+[cc-by]: https://creativecommons.org/licenses/by/4.0/
+[open-map-data]: https://github.com/fbritoferreira/gta6/blob/3ebf85612c8887a8ab49fc2c5c7642299b2d8ef1/public/data/locations.json
+[open-map-coordinates]: https://github.com/fbritoferreira/gta6/blob/3ebf85612c8887a8ab49fc2c5c7642299b2d8ef1/docs/mobile.md
+[openrage-programs]: https://github.com/ragetools/openrage/blob/5f5c0d5dd4e38c6938434a289377b9694ededafc/assets/gta6_script_names/names-programs.tsv
+[openrage-compounds]: https://github.com/ragetools/openrage/blob/5f5c0d5dd4e38c6938434a289377b9694ededafc/assets/gta6_script_names/names-text.tsv
+[runtime-pins]: https://github.com/shyncf-source/gta6-runtime-hashes/blob/8ac2664ca929a279d8a14033e80985c1af9c1077/data/map_pins.tsv

@@ -151,7 +151,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and buying a business and collecting its daily rent works too; mail, truck and car delivery and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
-> **Known issue:** pressing Space, Enter or A in the H4x0rsRus app while you stand next to a car on display at a dealership may also buy that car. Step away from the showroom first.
+> **Showroom controls:** This build suspends walk-in showroom controls while the phone is up. Update `larp_walkin_dealers.dll` to get this change.
 
 > **Homestead is not included.** It is a separate mod by **svnvs / seven**: get `homestead.dll` and its `Homestead` folder from the [Homestead releases page](https://git.gtahub.st/seven/homestead/releases). Only `larp_homes.dll` needs it: that adds a Homestead app to the phone, which opens Homestead's menu but does nothing without Homestead itself. With our phone mods in place Homestead's own phone app may not show up, so use this one, or pause in free roam and press **H**. Our testing in game was done with Homestead `0.2.0-rc.25` installed alongside. The other mods don't depend on it, but they have not been tested on their own lately, so if something goes wrong please say whether you have it.
 
@@ -162,7 +162,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 A parody gig-work app with two tabs, on the phone's app grid.
 
 - **Lüser (taxi):** collect the cab, pick up a fare who is waiting on the pavement, drop them off, then leave the cab in a parking space to get paid. Passengers mind how you drive.
-- **Lüser Eats:** walk into the restaurant, carry the bag out by hand, ride a scooter to a customer near by and take it to the door.
+- **Lüser Eats:** pick up the bag and ride to the customer. On foot, set it down anywhere within 15 m of the delivery marker with **E** or **D-pad Right**, or use the game's own put-down control. Park the scooter to get paid.
 - **Pay:** the listed pay sounds good. Then comes the vehicle rental fee.
 - **Settings:** passenger reactions on or off, and a pay multiplier for Lüser's jobs only. WageSlave has its own.
 
@@ -249,6 +249,15 @@ phone->load_record(app, "coffees", buffer, sizeof buffer, &length);
 - **Saved records** are per app, up to 32 of 64 KiB, and shared by all story saves. Your app's name picks the folder, so renaming the app loses them.
 
 The new functions are at the end of the table. Check `struct_size` if you support older hosts (`larp_phone_try_load` insists on a host at least as new as your header).
+
+### Waypoints
+
+Coffee Club's **Navigate to meetup** sets a waypoint to Pizza Pete in Crosstown. **Clear meetup
+route** restores the previous marker if Coffee Club still owns the current one. The waypoint stays
+on the map when you put the phone away.
+
+The waypoint API is a separate optional export. Find the C and Rust calls in the
+[SDK guide](sdk/larp-phone/README.md#waypoint-extension).
 
 ### Rust Quickstart
 

@@ -25,3 +25,17 @@
    - `larp_homes.dll`: buy home/garage, no purchase or warp during a mission, coexistence with `larp_rent_businesses.dll`.
    - `larp_police_response.dll`: 360s free-roam gang delay, nearby officer intervention, escape + return within/after 15 game minutes, major-crime escalation, mission/death/reload cancellation, Rent hideout exclusion.
 3. Re-hash live original `<larp_data_dir>/7952987A/` and `options.ini`/`controls.ini` after every test run to confirm zero unintended changes.
+
+## Phone SDK focus and waypoint checks
+
+- With Coffee Club or H4x0rsRus open beside a qualifying display vehicle, use Enter, Space and
+  controller A. Check for no showroom purchase, debit or delivery. Hold each key through phone
+  dismissal. The showroom should buy only on a fresh showroom confirmation after dismissal.
+- Open Leonida Super Autos from the phone and use its own controls to confirm an offer. Check that
+  the phone catalog can still start a delivery.
+- Set a player waypoint, choose **Navigate to meetup** in Coffee Club and put the phone away.
+  Check that the Pizza Pete marker stays. Reopen Coffee Club, choose **Clear meetup route** and
+  check that the previous marker returns. Repeat after manually moving and removing the marker.
+- Dismiss the phone while Coffee Club is open and reopen it to the home grid. Check that no screen
+  or input focus returns until selecting the tile again. Try the Coffee Club DLL with a previous
+  phone host and check that the original menu and BuckMe calls work.

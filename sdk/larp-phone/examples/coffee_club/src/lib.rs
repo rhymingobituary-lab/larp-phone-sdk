@@ -1,5 +1,5 @@
 //! Coffee Club: an example phone app in a DLL of its own, to copy from. It shows a list, charges and
-//! pays the player through BuckMe, posts phone cards and remembers a number between games.
+//! pays the player through BuckMe, posts phone cards, saves the count and sets a meetup waypoint.
 //!
 //! Put `larp_coffee_club.dll` in `Larp/mods/` next to `larp_phone_host.dll`.
 //!
@@ -7,7 +7,7 @@
 
 use larp_phone_sdk::{
     MoneyStatus, PhoneClient, PhoneListRow, Unreadable, INPUT_BACK, INPUT_DOWN, INPUT_SELECT,
-    INPUT_UP,
+    INPUT_UP, WaypointStatus,
 };
 
 const PRICE: u32 = 5;
@@ -18,6 +18,8 @@ pub enum Action {
     Charge(u32),
     Pay(u32),
     Card(&'static str),
+    SetDestination,
+    ClearDestination,
     Close,
 }
 
@@ -28,9 +30,13 @@ enum Item {
     Refer,
     Remind,
     Count,
+    Navigate,
+    ClearRoute,
 }
 
-const MENU: [Item; 4] = [Item::Buy, Item::Refer, Item::Remind, Item::Count];
+const MENU: [Item; 6] = [Item::Buy, Item::Refer, Item::Remind, Item::Count, Item::Navigate, Item::ClearRoute];
+// Existing game POI, Pizza Pete in Crosstown (see career-garage/src/venues.rs).
+const MEETUP: [f32; 3] = [-596.4, 654.2, 3.3];
 
 pub struct Club {
     selected: usize,
@@ -41,11 +47,21 @@ pub struct Club {
     order: Option<(Item, Option<u32>)>,
     /// What came of the last order.
     note: &'static str,
+    waypoint_available: bool,
+    route_note: &'static str,
 }
 
 impl Club {
     pub fn new(coffees: u32) -> Self {
-        Self { selected: 0, coffees, keeps: true, order: None, note: "Paid from BuckMe" }
+        Self {
+            selected: 0,
+            coffees,
+            keeps: true,
+            order: None,
+            note: "Paid from BuckMe",
+            waypoint_available: false,
+            route_note: "Pizza Pete, Crosstown",
+        }
     }
 
     /// Starts from the saved record. One that is there but cannot be read is not written over.
@@ -80,16 +96,19 @@ impl Club {
         if input & INPUT_BACK != 0 {
             return Some(Action::Close);
         }
+        let rows = self.menu().len();
         if input & INPUT_DOWN != 0 {
-            self.selected = (self.selected + 1) % MENU.len();
+            self.selected = (self.selected + 1) % rows;
         } else if input & INPUT_UP != 0 {
-            self.selected = (self.selected + MENU.len() - 1) % MENU.len();
+            self.selected = (self.selected + rows - 1) % rows;
         } else if input & INPUT_SELECT != 0 {
-            return match MENU[self.selected] {
+            return match self.menu()[self.selected] {
                 Item::Buy => self.order(Item::Buy, Action::Charge(PRICE)),
                 Item::Refer => self.order(Item::Refer, Action::Pay(REFERRAL)),
                 Item::Remind => Some(Action::Card("Time for a coffee?")),
                 Item::Count => None,
+                Item::Navigate => Some(Action::SetDestination),
+                Item::ClearRoute => Some(Action::ClearDestination),
             };
         }
         None
@@ -136,8 +155,28 @@ impl Club {
         coffee
     }
 
+    pub fn enable_waypoint(&mut self, available: bool) {
+        self.waypoint_available = available;
+        self.selected = self.selected.min(self.menu().len() - 1);
+    }
+
+    fn menu(&self) -> &[Item] {
+        if self.waypoint_available { &MENU } else { &MENU[..4] }
+    }
+
+    fn waypoint_result(&mut self, clearing: bool, status: WaypointStatus) {
+        self.route_note = match status {
+            WaypointStatus::Done if clearing => "Pizza Pete, Crosstown",
+            WaypointStatus::Done => "Waypoint set for Pizza Pete",
+            WaypointStatus::Pending => "Updating your waypoint…",
+            WaypointStatus::Busy => "Another app has a destination",
+            WaypointStatus::Blocked => "Try again in free roam",
+            _ => "Waypoint unavailable",
+        };
+    }
+
     pub fn rows(&self) -> Vec<PhoneListRow> {
-        MENU.iter().map(|&item| self.row(item)).collect()
+        self.menu().iter().map(|&item| self.row(item)).collect()
     }
 
     fn row(&self, item: Item) -> PhoneListRow {
@@ -147,6 +186,8 @@ impl Club {
             Item::Refer => ("Refer a friend", "They send you something", format!("+${REFERRAL}")),
             Item::Remind => ("Remind me", "Sends a phone card", String::new()),
             Item::Count => ("Coffees so far", kept, self.coffees.to_string()),
+            Item::Navigate => ("Navigate to meetup", self.route_note, String::new()),
+            Item::ClearRoute => ("Clear meetup route", "Restore your previous waypoint", String::new()),
         };
         PhoneListRow {
             title: title.to_owned(),
@@ -187,6 +228,8 @@ pub fn run() {
         return;
     };
     let mut club = Club::from_record(phone.load_record(app, RECORD));
+    club.enable_waypoint(phone.waypoint_available());
+    let mut waypoint_request = None;
     let mut open = false;
     let mut splash_left = 0;
     let mut drawn = None;
@@ -204,7 +247,15 @@ pub fn run() {
             }
         }
 
-        if open && !phone.is_phone_open() {
+        if let Some((request, clearing)) = waypoint_request {
+            let status = phone.destination_status(app, request);
+            if status != WaypointStatus::Pending {
+                club.waypoint_result(clearing, status);
+                waypoint_request = None;
+            }
+        }
+
+        if open && (!phone.is_phone_open() || !phone.is_app_open()) {
             open = false;
             phone.set_app_open(app, false);
         }
@@ -231,6 +282,22 @@ pub fn run() {
             Some(Action::Card(body)) => {
                 phone.post_card(app, body);
             }
+            Some(action @ (Action::SetDestination | Action::ClearDestination)) => {
+                if waypoint_request.is_none() {
+                    let clearing = action == Action::ClearDestination;
+                    let request = if clearing {
+                        phone.clear_destination(app)
+                    } else {
+                        phone.set_destination(app, MEETUP)
+                    };
+                    waypoint_request = request.map(|id| (id, clearing));
+                    club.waypoint_result(clearing, if request.is_some() {
+                        WaypointStatus::Pending
+                    } else {
+                        WaypointStatus::Blocked
+                    });
+                }
+            }
             Some(Action::Close) => {
                 open = false;
                 phone.set_app_open(app, false);
@@ -241,7 +308,7 @@ pub fn run() {
 
         // Only draw what has changed.
         let balance = phone.bank_balance();
-        let shown = (club.selected(), club.coffees(), club.note, balance);
+        let shown = (club.selected(), club.coffees(), club.note, club.route_note, balance);
         if drawn != Some(shown)
             && phone.render_list(
                 app,

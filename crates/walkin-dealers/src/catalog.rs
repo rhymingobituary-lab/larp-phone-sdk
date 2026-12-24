@@ -53,6 +53,22 @@ pub enum VehicleClass {
 }
 
 impl VehicleClass {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Super => "Super",
+            Self::Sports => "Sports",
+            Self::SportsClassic => "Sports classic",
+            Self::Muscle => "Muscle",
+            Self::Suv => "SUV",
+            Self::OffRoad => "Off-road",
+            Self::Sedan => "Sedan",
+            Self::Motorcycle => "Motorcycle",
+            Self::Boat => "Boat",
+            Self::Helicopter => "Helicopter",
+            Self::Plane => "Plane",
+        }
+    }
+
     /// What it needs around it when it is delivered, if it is no road vehicle.
     pub const fn craft(self) -> Option<Craft> {
         match self {

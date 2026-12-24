@@ -11,7 +11,7 @@ use larp_walkin_dealers::map::MapMarkers;
 use larp_walkin_dealers::purchase::BankBalance;
 use larp_walkin_dealers::stands::ObservedVehicle;
 use larp_walkin_dealers::ui::{Language, UiState};
-use larp_walkin_dealers::DealersMod;
+use larp_walkin_dealers::{showroom_input, DealersMod};
 
 #[test]
 fn every_dealer_message_fits_on_the_phone_card() {
@@ -125,6 +125,26 @@ fn held_confirm_key_charges_once_and_respects_other_mod_focus() {
 
     // Frame 2: Release focus, release key.
     arbiter.release_focus(ModNamespace::CareerGarage);
+    let _ = tracker.sample(0);
+
+    // Exercise the game tick's input gate with no focus tag, as when the standalone phone app
+    // owns the glass. The tracker still sees each held key when the phone is put away.
+    for key in [KeyCode::Enter, KeyCode::Space, KeyCode::PadConfirmA, KeyCode::InteractE] {
+        for phone_open in [true, false] {
+            let mut input = showroom_input(tracker.sample(key.bit()), phone_open, false);
+            let report = dealers.tick(
+                ctx, &mut input, &mut arbiter, save, player_pos, &observed, BankBalance(300_000),
+                false, true, true,
+                |_| panic!("showroom debited on {key:?} while the phone owned the press"),
+                |_, _, _| panic!("showroom spawned a car from the phone press"),
+            );
+            assert!(report.delivery.is_none(), "{key:?}");
+        }
+        let _ = tracker.sample(0);
+    }
+
+    let mut phone_catalog = showroom_input(tracker.sample(KeyCode::PadConfirmA.bit()), true, true);
+    assert!(phone_catalog.consume_pressed(ModNamespace::WalkInDealers, KeyCode::PadConfirmA));
     let _ = tracker.sample(0);
 
     // Frame 3: Press E -> buys ONCE.

@@ -2,7 +2,10 @@
 
 use std::cell::{Cell, RefCell};
 
-use larp_phone_host::service::{Game, HostService, MoneyStatus, Screen, MAX_MONEY};
+use larp_native::native::NativeError;
+use larp_native::native_phone::PhoneFocus;
+use larp_native::waypoint::Step;
+use larp_phone_host::service::{Game, HostService, MoneyStatus, Screen, WaypointStatus, MAX_MONEY};
 
 #[derive(Default)]
 struct FakeGame {
@@ -18,17 +21,30 @@ struct FakeGame {
     cards_refused: Cell<bool>,
     /// Whether the host holds the buttons, so that no other mod acts on them.
     focus: Cell<bool>,
+    phone_owner: Cell<Option<u8>>,
+    on_map: Cell<Option<[f32; 3]>>,
+    map_unreadable: Cell<bool>,
 }
 
 impl FakeGame {
     fn take(&self) -> Vec<String> {
         self.did.take()
     }
+
+    fn launch(&self, host: &HostService, handle: u8) {
+        self.phone_owner.set(Some(handle));
+        host.set_app_open(handle, true);
+    }
 }
 
 impl Game for FakeGame {
     fn set_app_open(&self, handle: u8, open: bool) {
         self.did.borrow_mut().push(format!("open {handle} {open}"));
+        if open && !self.phone_away.get() {
+            self.phone_owner.set(Some(handle));
+        } else if self.phone_owner.get() == Some(handle) {
+            self.phone_owner.set(None);
+        }
     }
 
     fn show(&self, handle: u8, screen: &Screen) -> bool {
@@ -54,6 +70,34 @@ impl Game for FakeGame {
 
     fn is_phone_open(&self) -> bool {
         !self.phone_away.get()
+    }
+
+    fn phone_focus(&self) -> PhoneFocus {
+        if self.phone_away.get() {
+            PhoneFocus::Home
+        } else {
+            self.phone_owner.get().map_or(PhoneFocus::Home, PhoneFocus::App)
+        }
+    }
+
+    fn waypoint_blocked(&self) -> bool {
+        self.mission.get()
+    }
+
+    fn read_waypoint(&self) -> Result<Option<[f32; 3]>, NativeError> {
+        if self.map_unreadable.get() {
+            Err(NativeError::HandlerFaulted)
+        } else {
+            Ok(self.on_map.get())
+        }
+    }
+
+    fn write_waypoint(&self, step: Step) -> bool {
+        self.on_map.set(match step {
+            Step::Set(at) => Some(at),
+            Step::Clear => None,
+        });
+        true
     }
 
     fn hold_buttons(&self, hold: bool) {
@@ -99,7 +143,7 @@ fn nothing_an_app_draws_reaches_the_game_until_the_hosts_own_tick() {
     let game = FakeGame::default();
     let (host, app) = host_with_app();
 
-    host.set_app_open(app, true);
+    game.launch(&host, app);
     assert!(host.show(app, pixels()));
     assert_eq!(game.take(), Vec::<String>::new());
 
@@ -126,7 +170,7 @@ fn only_an_open_app_of_the_hosts_own_may_draw() {
 fn closing_drops_a_screen_that_was_still_waiting() {
     let game = FakeGame::default();
     let (host, app) = host_with_app();
-    host.set_app_open(app, true);
+    game.launch(&host, app);
     host.tick(&game, 0);
     game.take();
 
@@ -289,18 +333,114 @@ fn no_other_mod_gets_the_buttons_while_an_app_is_on_the_phone() {
     let game = FakeGame::default();
     let (host, app) = host_with_app();
 
-    host.set_app_open(app, true);
+    game.launch(&host, app);
     host.tick(&game, 0);
     assert!(game.focus.get());
     host.set_app_open(app, false);
     host.tick(&game, 16);
     assert!(!game.focus.get());
 
-    host.set_app_open(app, true);
+    game.launch(&host, app);
     host.tick(&game, 32);
+    assert!(host.show(app, pixels()));
     game.phone_away.set(true);
+    game.phone_owner.set(None);
     host.tick(&game, 48);
     assert!(!game.focus.get(), "the phone was put away without the app saying so");
+    assert!(!host.show(app, pixels()), "no queued draws from the previous session");
+    game.phone_away.set(false);
+    host.tick(&game, 64);
+    assert!(!game.focus.get(), "opening the home grid does not restore old focus");
+
+    // A phone rebuild can happen after the worker confirms launch but before the host tick.
+    game.launch(&host, app);
+    assert!(host.show(app, pixels()));
+    game.phone_owner.set(None);
+    host.tick(&game, 72);
+    assert!(!game.focus.get());
+    assert!(!host.show(app, pixels()));
+
+    game.phone_owner.set(Some(7)); // A bundled app takes over.
+    host.set_app_open(app, true);
+    host.tick(&game, 80);
+    assert_eq!(game.phone_owner.get(), Some(7));
+    assert!(!game.focus.get());
+}
+
+const ORIGINAL: [f32; 3] = [80.0, 120.0, 2.0];
+const MEETUP: [f32; 3] = [200.0, 140.0, 2.0];
+const OTHER: [f32; 3] = [400.0, 180.0, 2.0];
+
+#[test]
+fn destination_waits_for_tick_and_restores_only_its_own_marker() {
+    let (host, app) = host_with_app();
+    let game = FakeGame::default();
+    game.on_map.set(Some(ORIGINAL));
+    assert_eq!(host.request_waypoint(app, Some(MEETUP)), 0);
+    game.launch(&host, app);
+    host.tick(&game, 1);
+    let set = host.request_waypoint(app, Some(MEETUP));
+    assert_ne!(set, 0);
+    assert_eq!(host.waypoint_status(app, set), WaypointStatus::Pending);
+    assert_eq!(host.request_waypoint(app, None), 0);
+    assert_eq!(game.on_map.get(), Some(ORIGINAL));
+    host.tick(&game, 16);
+    assert_eq!(host.waypoint_status(app, set), WaypointStatus::Done);
+    assert_eq!(game.on_map.get(), Some(MEETUP));
+
+    host.set_app_open(app, false);
+    host.tick(&game, 32);
+    assert_eq!(game.on_map.get(), Some(MEETUP), "keep guiding after closing the app");
+    game.launch(&host, app);
+    host.tick(&game, 48);
+    let clear = host.request_waypoint(app, None);
+    host.tick(&game, 64);
+    assert_eq!(host.waypoint_status(app, clear), WaypointStatus::Done);
+    assert_eq!(game.on_map.get(), Some(ORIGINAL));
+
+    host.request_waypoint(app, Some(MEETUP));
+    host.tick(&game, 80);
+    game.on_map.set(Some(OTHER)); // The player put down a different marker.
+    host.request_waypoint(app, None);
+    host.tick(&game, 96);
+    assert_eq!(game.on_map.get(), Some(OTHER));
+}
+
+#[test]
+fn navigation_respects_owners_and_refuses_unreliable_game_state() {
+    let (host, app) = host_with_app();
+    let second = host.register("Second Club", || 7);
+    let game = FakeGame::default();
+    game.launch(&host, app);
+    host.tick(&game, 1);
+    assert_eq!(host.request_waypoint(app, Some([f32::NAN, 0.0, 0.0])), 0);
+    host.request_waypoint(app, Some(MEETUP));
+    host.tick(&game, 16);
+    host.set_app_open(app, false);
+    host.tick(&game, 32);
+    game.launch(&host, second);
+    host.tick(&game, 48);
+
+    let clear = host.request_waypoint(second, None);
+    host.tick(&game, 64);
+    assert_eq!(host.waypoint_status(second, clear), WaypointStatus::Busy);
+    assert_eq!(host.waypoint_status(app, clear), WaypointStatus::Unknown);
+    assert_eq!(game.on_map.get(), Some(MEETUP));
+
+    game.mission.set(true);
+    let set = host.request_waypoint(second, Some(OTHER));
+    host.tick(&game, 80);
+    assert_eq!(host.waypoint_status(second, set), WaypointStatus::Blocked);
+    game.mission.set(false);
+    game.map_unreadable.set(true);
+    let set = host.request_waypoint(second, Some(OTHER));
+    host.tick(&game, 96);
+    assert_eq!(host.waypoint_status(second, set), WaypointStatus::Refused);
+
+    let set = host.request_waypoint(second, Some(OTHER));
+    host.suspend(&game);
+    assert_eq!(host.waypoint_status(second, set), WaypointStatus::Blocked);
+    assert_eq!(game.on_map.get(), Some(MEETUP));
 }
 
 #[test]
@@ -341,7 +481,7 @@ fn a_money_card_the_game_would_not_take_is_tried_until_it_is() {
 fn a_screen_the_phone_cannot_take_yet_is_not_given_up() {
     let game = FakeGame::default();
     let (host, app) = host_with_app();
-    host.set_app_open(app, true);
+    game.launch(&host, app);
     assert!(host.show(app, pixels()));
     game.screen_refused.set(true);
     for n in 0..300 {

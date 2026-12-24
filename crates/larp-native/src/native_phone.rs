@@ -160,6 +160,39 @@ pub const fn tag_to_namespace(tag: u8) -> Option<ModNamespace> {
     }
 }
 
+/// Current shared phone owner. Older bridge DLLs reported only whether an app was open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneFocus {
+    Home,
+    LegacyApp,
+    App(u8),
+}
+
+impl PhoneFocus {
+    fn from_wire(value: u8) -> Self {
+        match value {
+            0 => Self::Home,
+            0x81..=0xA0 => Self::App(value & 0x7f),
+            _ => Self::LegacyApp,
+        }
+    }
+
+    pub fn owns(self, handle: u8) -> bool {
+        self == Self::App(handle) || self == Self::LegacyApp
+    }
+}
+
+#[cfg(any(windows, test))]
+fn claim_phone_owner(owner: &AtomicU8, handle: u8) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    match owner.compare_exchange(0, handle, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => true,
+        Err(current) => current == handle,
+    }
+}
+
 /// Process-local C-ABI handle stored in [`OwnedTickHub::native_phone_ptr`].
 #[repr(C)]
 pub struct SharedNativePhone {
@@ -258,10 +291,23 @@ impl SharedNativePhone {
 
     /// Returns `true` while any mod's interactive app screen is open over the phone glass.
     pub fn is_app_open(&self) -> bool {
-        if self.magic != NATIVE_PHONE_MAGIC {
-            return false;
+        self.focus() != PhoneFocus::Home
+    }
+
+    pub fn focus(&self) -> PhoneFocus {
+        if self.magic != NATIVE_PHONE_MAGIC || !self.is_phone_open() {
+            return PhoneFocus::Home;
         }
-        unsafe { (self.is_app_open_fn)(self) != 0 }
+        PhoneFocus::from_wire(unsafe { (self.is_app_open_fn)(self) })
+    }
+
+    /// Check the existing bridge's hook report once during host startup. The bridge can be
+    /// owned by an older standalone DLL, so the shared function table must keep its layout.
+    pub fn hooks_ready(&self) -> bool {
+        let summary = self.status_summary();
+        ["text=true", "pic=true", "phone=true", "peek=true"]
+            .into_iter()
+            .all(|expected| summary.split_whitespace().any(|field| field == expected))
     }
 
     /// Drives safe script-thread maintenance (deduplicated per `tick_number`): one-time custom
@@ -3103,8 +3149,8 @@ mod platform {
                     }
                     // Immediately lock stock phone home inputs to prevent even 1 frame of overlap.
                     trace_log(&format!("launch app id={:#010x} ns_tag={}", focus.app_id, focus.ns_tag));
-                    state.app_screen_open.store(true, Ordering::Release);
                     state.open_app_tag.store(focus.ns_tag, Ordering::Release);
+                    state.app_screen_open.store(true, Ordering::Release);
                     if safe_write(home + PHONE_FIELD_ENABLE_INPUTS, 0u8) {
                         let _ = state.notify_field_locked(home + PHONE_FIELD_ENABLE_INPUTS);
                     }
@@ -3309,8 +3355,10 @@ mod platform {
     unsafe extern "C" fn abi_set_app_open(this: *const SharedNativePhone, ns_tag: u8, open: u8) {
         let state = &*((*this).state_ptr as *const BridgeState);
         if open != 0 {
+            if state.home.load(Ordering::Acquire) == 0 || !claim_phone_owner(&state.open_app_tag, ns_tag) {
+                return;
+            }
             let was_open = state.app_screen_open.swap(true, Ordering::AcqRel);
-            state.open_app_tag.store(ns_tag, Ordering::Release);
             if !was_open {
                 state.pending_inputs_sync.store(1, Ordering::Release);
             }
@@ -3506,7 +3554,13 @@ mod platform {
 
     unsafe extern "C" fn abi_is_app_open(this: *const SharedNativePhone) -> u8 {
         let state = &*((*this).state_ptr as *const BridgeState);
-        u8::from(state.app_screen_open.load(Ordering::Acquire))
+        let tag = state.open_app_tag.load(Ordering::Acquire);
+        if tag == 0 || !state.app_screen_open.load(Ordering::Acquire) {
+            return 0;
+        }
+        // Existing DLLs check for nonzero. The high bit distinguishes an owner from
+        // the boolean true returned by the previous bridge.
+        0x80 | tag
     }
 
     unsafe extern "C" fn abi_tick(
@@ -3760,6 +3814,17 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_phone_owner_cannot_be_overwritten_by_another_app() {
+        let owner = AtomicU8::new(0);
+        assert!(claim_phone_owner(&owner, 6));
+        assert!(!claim_phone_owner(&owner, 7));
+        assert!(claim_phone_owner(&owner, 6));
+        assert_eq!(PhoneFocus::from_wire(0x80 | owner.load(Ordering::Acquire)), PhoneFocus::App(6));
+        assert_eq!(PhoneFocus::from_wire(1), PhoneFocus::LegacyApp);
+        assert_eq!(PhoneFocus::from_wire(0), PhoneFocus::Home);
+    }
 
     #[test]
     fn full_app_slots_stay_full_instead_of_reusing_handles() {

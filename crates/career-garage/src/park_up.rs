@@ -1,6 +1,6 @@
-//! Leaving the taxi in a parking space after the ride, which is what gets the fare paid.
+//! Leaving the work vehicle in a parking space after a ride or food delivery.
 
-/// How near its place the taxi is good enough: nobody has to line it up.
+/// How near its place the work vehicle is good enough: nobody has to line it up.
 const REACH_M: f32 = 10.0;
 /// Looking for a space before the side of a road will do, and before anywhere will.
 const ROADSIDE_AFTER_MS: i32 = 6_000;
@@ -8,9 +8,9 @@ const ANYWHERE_AFTER_MS: i32 = 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParkUp {
-    /// Where the passenger got out.
+    /// Where the ride or delivery ended.
     pub dropoff: [f32; 3],
-    /// Where to leave the taxi, once found.
+    /// Where to leave the work vehicle, once found.
     place: Option<[f32; 3]>,
     looking_since_ms: i32,
 }
@@ -41,19 +41,19 @@ impl ParkUp {
         self.place = Some(place);
     }
 
-    /// Someone else has parked there. Not to be asked when the taxi itself is there.
+    /// Someone else has parked there. Not to be asked when the work vehicle itself is there.
     pub fn lost(&mut self, now_ms: i32) {
         self.place = None;
         self.looking_since_ms = now_ms;
     }
 
-    pub fn is_parked(&self, taxi: [f32; 3]) -> bool {
-        self.place.is_some_and(|place| away(place, taxi) <= REACH_M)
+    pub fn is_parked(&self, vehicle: [f32; 3]) -> bool {
+        self.place.is_some_and(|place| away(place, vehicle) <= REACH_M)
     }
 
-    /// Whether getting out now ends the job. `taxi` is where it is, or `None` if there is none any
-    /// more: the ride was driven all the same.
-    pub fn may_be_paid(&self, taxi: Option<[f32; 3]>, now_ms: i32) -> bool {
-        taxi.is_none_or(|taxi| self.is_parked(taxi)) || self.is_anywhere_fine(now_ms)
+    /// Whether getting out now ends the job. `vehicle` is where it is, or `None` if there is none any
+    /// more: the ride or delivery was completed all the same.
+    pub fn may_be_paid(&self, vehicle: Option<[f32; 3]>, now_ms: i32) -> bool {
+        vehicle.is_none_or(|vehicle| self.is_parked(vehicle)) || self.is_anywhere_fine(now_ms)
     }
 }

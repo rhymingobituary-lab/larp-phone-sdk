@@ -95,20 +95,59 @@ fn being_attacked_drops_it_where_the_player_stood_until_picked_up_again() {
 }
 
 #[test]
-fn it_is_handed_over_once_on_foot_at_the_door_with_the_order() {
+fn delivery_needs_an_explicit_drop_and_accepts_the_edge_of_the_area() {
+    let center = DOOR.pos;
+    let edge = [center[0] + 9.0, center[1] + 12.0, center[2]];
     let mut waiting = Carry::default();
-    assert!(!waiting.hand_over(&on_foot(DOOR.pos, 0), DOOR), "never collected");
+    assert!(!waiting.deliver(&on_foot(center, 0), center, true, None, || None));
 
     let mut carry = carrying();
-    assert!(!carry.hand_over(&on_foot([480.0, 10.0, 5.0], 0), DOOR));
-    let _ = carry.step(&riding(DOOR.pos, 1), None);
-    assert!(!carry.hand_over(&riding(DOOR.pos, 1), DOOR), "still on the bike");
-    let _ = carry.step(&on_foot(DOOR.pos, 2), None);
-    let _ = carry.step(&on_foot(DOOR.pos, 2 + STEADY_MS), None);
-    assert!(carry.hand_over(&on_foot(DOOR.pos, 900), DOOR));
-    assert_eq!(carry.cargo(), Cargo::Delivered);
-    assert!(!carry.hand_over(&on_foot(DOOR.pos, 3), DOOR), "delivered twice");
-    assert_eq!(carry.step(&hit(DOOR.pos, 4), None), None);
+    assert!(!carry.deliver(&on_foot(center, 0), center, false, None, || None), "walking in does not deliver");
+    assert!(!carry.deliver(&on_foot([edge[0] + 0.1, edge[1], edge[2]], 0), center, true, None, || None));
+    assert!(!carry.deliver(&on_foot([center[0], center[1], center[2] + 4.0], 0), center, true, None, || None));
+    assert!(!carry.deliver(&riding(center, 0), center, true, None, || None));
+    assert!(carry.deliver(&on_foot(edge, 1), center, true, None, || None));
+    assert_eq!(carry.cargo(), Cargo::Delivered { pos: edge });
+    assert!(!carry.deliver(&on_foot(center, 2), center, true, None, || None), "delivered twice");
+}
+
+#[test]
+fn a_native_put_down_delivers_where_the_bag_lands() {
+    let mut carry = carrying();
+    let center = DOOR.pos;
+    let near = [center[0] - 13.0, center[1], center[2]];
+    let walked_away = [center[0] - 16.0, center[1], center[2]];
+    assert_eq!(carry.step(&game(near, true, 0), None), None);
+    assert_eq!(carry.step(&game(near, false, 100), None), None);
+    let seen = game(walked_away, false, 100 + LOST_MS);
+    let change = carry.step(&seen, None);
+    assert_eq!(change, Some(CarryChange::PutDown));
+    assert!(carry.deliver(&seen, center, false, change, || Some(near)));
+    assert_eq!(carry.cargo(), Cargo::Delivered { pos: near });
+}
+
+#[test]
+fn a_bag_dropped_outside_or_knocked_loose_can_still_be_picked_up() {
+    let center = DOOR.pos;
+    let outside = [center[0] + 16.0, center[1], center[2]];
+    let mut carry = carrying();
+    carry.step(&game(outside, true, 0), None);
+    carry.step(&game(outside, false, 100), None);
+    // Walking back into the area does not move the bag or count the delivery.
+    let seen = game(center, false, 100 + LOST_MS);
+    let change = carry.step(&seen, None);
+    assert_eq!(change, Some(CarryChange::PutDown));
+    assert!(!carry.deliver(&seen, center, false, change, || None));
+    assert!(matches!(carry.cargo(), Cargo::Dropped { pos, .. } if pos == outside));
+    let next = seen.now_ms + PICK_UP_AGAIN_MS;
+    assert_eq!(carry.step(&on_foot(outside, next), None), Some(CarryChange::PickedUp));
+
+    let struck = hit(center, next + 1);
+    let change = carry.step(&struck, None);
+    assert_eq!(change, Some(CarryChange::Dropped));
+    assert!(!carry.deliver(&struck, center, true, change, || Some(center)));
+    assert!(matches!(carry.cargo(), Cargo::Dropped { .. }));
+    assert!(!carry.deliver(&on_foot(center, next + 2), center, true, None, || Some(center)));
 }
 
 /// On foot, where the game itself has the player carry things.
@@ -127,8 +166,8 @@ fn the_games_own_pickup_counts_at_once_and_standing_by_it_asks_for_one() {
     assert_eq!(carry.step(&game(COUNTER.pos, false, LINGER_MS), Some(COUNTER)), None, "came back");
     let later = 2 * LINGER_MS;
     assert_eq!(carry.step(&game(COUNTER.pos, false, later), Some(COUNTER)), Some(CarryChange::PickedUp));
-    assert!(!carry.hand_over(&game(COUNTER.pos, false, later), COUNTER), "not in hand yet");
-    assert!(carry.hand_over(&game(COUNTER.pos, true, later + 1), COUNTER));
+    assert!(!carry.deliver(&game(COUNTER.pos, false, later), COUNTER.pos, true, None, || None), "not in hand yet");
+    assert!(carry.deliver(&game(COUNTER.pos, true, later + 1), COUNTER.pos, true, None, || None));
 }
 
 #[test]
@@ -143,7 +182,7 @@ fn putting_it_down_in_the_game_leaves_it_there_but_a_glitch_or_mounting_does_not
     assert_eq!(carry.step(&game(at, false, 10), None), None);
     assert_eq!(carry.step(&game(at, true, 20), None), None, "only a glitch");
     assert_eq!(carry.step(&game(at, false, 30), None), None);
-    assert_eq!(carry.step(&game(at, false, 30 + LOST_MS), None), Some(CarryChange::Dropped));
+    assert_eq!(carry.step(&game(at, false, 30 + LOST_MS), None), Some(CarryChange::PutDown));
 
     // Put down beside the car and driven off with.
     let mut carry = start();

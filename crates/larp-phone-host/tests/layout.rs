@@ -4,7 +4,7 @@ use std::mem::{offset_of, size_of};
 
 use larp_native::native_phone as native;
 use larp_phone_host as host;
-use larp_phone_host::service::{self, MoneyStatus};
+use larp_phone_host::service::{self, MoneyStatus, WaypointStatus};
 use larp_phone_sdk as client;
 
 /// What the host, the client and the header each say, as `name value` lines in one order.
@@ -32,10 +32,10 @@ table!(
 
 /// The screen descriptions apps hand over, field by field.
 macro_rules! screens {
-    ($($type:ident { $($field:ident),+ })+) => {
+    ($($module:ident :: $type:ident { $($field:ident),+ })+) => {
         fn host_screens() -> Vec<String> {
             let mut all = Vec::new();
-            $($(all.push(format!("{}.{} {}", stringify!($type), stringify!($field), offset_of!(native::$type, $field)));)+)+
+            $($(all.push(format!("{}.{} {}", stringify!($type), stringify!($field), offset_of!($module::$type, $field)));)+)+
             all
         }
         fn client_screens() -> Vec<String> {
@@ -57,13 +57,16 @@ macro_rules! screens {
 }
 
 screens! {
-    LarpPhoneRowC { title, subtitle, badge, enabled }
-    LarpPhoneListC {
+    native::LarpPhoneRowC { title, subtitle, badge, enabled }
+    native::LarpPhoneListC {
         title, accent_top_rgb, accent_bottom_rgb, bank_balance, show_bank, tabs, tab_count,
         active_tab, rows, row_count, selected_index
     }
-    LarpPhoneSplashC {
+    native::LarpPhoneSplashC {
         word_a, word_b, tagline, accent_top_rgb, accent_bottom_rgb, bright_splash
+    }
+    host::LarpPhoneWaypointV1 {
+        abi_version, struct_size, is_available, set_destination, clear_destination, poll_destination
     }
 }
 
@@ -77,6 +80,13 @@ fn the_rust_client_lays_the_table_out_as_the_host_does() {
     assert_eq!(size_of::<client::LarpPhoneListC>(), size_of::<native::LarpPhoneListC>());
     assert_eq!(size_of::<client::LarpPhoneRowC>(), size_of::<native::LarpPhoneRowC>());
     assert_eq!(size_of::<client::LarpPhoneSplashC>(), size_of::<native::LarpPhoneSplashC>());
+    assert_eq!(size_of::<client::LarpPhoneWaypointV1>(), size_of::<host::LarpPhoneWaypointV1>());
+    let extension = unsafe { &*host::larp_phone_get_waypoint_v1() };
+    assert_eq!(extension.struct_size as usize, size_of::<client::LarpPhoneWaypointV1>());
+    assert_eq!(extension.abi_version, 1);
+    assert_eq!((extension.is_available)(), 0, "no running game");
+    assert_eq!((extension.set_destination)(6, 100.0, 200.0, 5.0), 0);
+    assert_eq!((extension.clear_destination)(6), 0);
 }
 
 #[test]
@@ -97,6 +107,12 @@ fn numbers() -> Vec<(&'static str, u64, u64)> {
         ("LARP_PHONE_MONEY_BLOCKED", money(MoneyStatus::Blocked), client::MoneyStatus::Blocked as u64),
         ("LARP_PHONE_MONEY_NO_BALANCE", money(MoneyStatus::NoBalance), client::MoneyStatus::NoBalance as u64),
         ("LARP_PHONE_MONEY_REFUSED", money(MoneyStatus::Refused), client::MoneyStatus::Refused as u64),
+        ("LARP_PHONE_WAYPOINT_UNKNOWN", WaypointStatus::Unknown as u64, client::WaypointStatus::Unknown as u64),
+        ("LARP_PHONE_WAYPOINT_PENDING", WaypointStatus::Pending as u64, client::WaypointStatus::Pending as u64),
+        ("LARP_PHONE_WAYPOINT_DONE", WaypointStatus::Done as u64, client::WaypointStatus::Done as u64),
+        ("LARP_PHONE_WAYPOINT_BLOCKED", WaypointStatus::Blocked as u64, client::WaypointStatus::Blocked as u64),
+        ("LARP_PHONE_WAYPOINT_BUSY", WaypointStatus::Busy as u64, client::WaypointStatus::Busy as u64),
+        ("LARP_PHONE_WAYPOINT_REFUSED", WaypointStatus::Refused as u64, client::WaypointStatus::Refused as u64),
         ("LARP_PHONE_MAX_MONEY", service::MAX_MONEY.into(), client::MAX_MONEY.into()),
         ("LARP_PHONE_LOAD_FAILED", host::LOAD_FAILED.into(), client::LOAD_FAILED.into()),
         ("LARP_PHONE_LOAD_OK", host::LOAD_OK.into(), client::LOAD_OK.into()),
@@ -139,8 +155,8 @@ fn the_c_header_lays_the_table_out_as_the_host_does() {
         "#include <stdio.h>\n#include \"larp_phone.h\"\n\
          #define FIELD(type, field) printf(#field \" %zu\\n\", offsetof(type, field))\n\
          int main(void) {{\n{}{}{}\
-         printf(\"sizes %zu %zu %zu %zu\\n\", sizeof(LarpPhoneApiV1), sizeof(LarpPhoneListC), \
-         sizeof(LarpPhoneRowC), sizeof(LarpPhoneSplashC));\nreturn 0;\n}}\n",
+         printf(\"sizes %zu %zu %zu %zu %zu\\n\", sizeof(LarpPhoneApiV1), sizeof(LarpPhoneListC), \
+         sizeof(LarpPhoneRowC), sizeof(LarpPhoneSplashC), sizeof(LarpPhoneWaypointV1));\nreturn 0;\n}}\n",
         c_fields(),
         values,
         c_screens()
@@ -162,11 +178,12 @@ fn the_c_header_lays_the_table_out_as_the_host_does() {
     expected.extend(numbers().iter().map(|(name, value, _)| format!("{name} {value}")));
     expected.extend(host_screens());
     expected.push(format!(
-        "sizes {} {} {} {}",
+        "sizes {} {} {} {} {}",
         size_of::<host::LarpPhoneApiV1>(),
         size_of::<native::LarpPhoneListC>(),
         size_of::<native::LarpPhoneRowC>(),
-        size_of::<native::LarpPhoneSplashC>()
+        size_of::<native::LarpPhoneSplashC>(),
+        size_of::<host::LarpPhoneWaypointV1>(),
     ));
     assert_eq!(said.lines().collect::<Vec<_>>(), expected);
 }
