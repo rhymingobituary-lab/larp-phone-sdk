@@ -112,11 +112,11 @@ mod win_entry {
     const VENUE_SPAWN_RADIUS_M: f32 = 95.0;
     const TRUCK_HALF_LENGTH_M: f32 = 4.5;
     /// Half the length of a truck with its trailer, and how far the truck is in front of the middle.
-    const RIG_HALF_LENGTH_M: f32 = 11.0;
+    const RIG_HALF_LENGTH_M: f32 = 12.0;
     /// For a trailer whose size the game does not tell, and the room left between it and the truck.
     const TRAILER_HALF_LENGTH_M: f32 = 7.0;
     const HITCH_GAP_M: f32 = 0.5;
-    const TRUCK_FORWARD_M: f32 = 6.5;
+    const TRUCK_FORWARD_M: f32 = 7.5;
     /// How long to look for that much room before the truck comes by itself.
     const RIG_ROOM_MS: i32 = 30_000;
     /// The models `trailers` and `freighttrailer`: the first that the game has is used.
@@ -768,7 +768,9 @@ mod win_entry {
                 // On the way already: the job is now to get there.
                 if let Some(target) = target {
                     set_marker(ctx, rt, st, target, false);
-                    post_note_from(rt, &title, messages::NO_TRAILER);
+                    if haul.vehicle.handle().is_some() {
+                        post_note_from(rt, &title, messages::NO_TRAILER);
+                    }
                 }
                 return;
             }

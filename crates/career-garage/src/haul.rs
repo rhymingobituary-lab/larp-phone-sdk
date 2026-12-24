@@ -158,7 +158,11 @@ impl Haul {
             return (NO_LONGER, Some(Order::GoWithout));
         }
         if !seen.has_stopped || !seen.is_near() {
-            return (self.state, None);
+            let waiting = match self.state {
+                State::Hitching { tries, next_ms, .. } => State::Hitching { tries, next_ms, held_since_ms: None },
+                state => state,
+            };
+            return (waiting, None);
         }
         let next_ms = seen.now_ms.saturating_add(HITCH_AGAIN_MS);
         (State::Hitching { tries: tries + 1, next_ms, held_since_ms: None }, Some(Order::Hitch))

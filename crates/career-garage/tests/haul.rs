@@ -74,6 +74,18 @@ fn a_hitch_that_does_not_hold_is_not_taken_for_one() {
 }
 
 #[test]
+fn a_hold_is_counted_from_anew_after_the_hitch_let_go_on_the_move() {
+    let mut haul = Haul::default();
+    haul.step(&standing(0));
+    haul.step(&Seen { is_hitched: Some(true), ..standing(100) });
+    haul.step(&Seen { has_stopped: false, ..standing(1_100) });
+    haul.step(&Seen { is_hitched: Some(true), ..standing(2_200) });
+    // Had it counted as hitched by now, letting go would be told as coming off.
+    haul.step(&standing(2_300));
+    assert_ne!(haul.step(&standing(3_400)), Some(Order::TellItCameOff));
+}
+
+#[test]
 fn losing_the_truck_ends_the_job_whatever_the_trailer_does() {
     let (hitched, t) = hitched();
     let (mut came_off, _) = (hitched.clone(), ());

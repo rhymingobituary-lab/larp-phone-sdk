@@ -640,6 +640,7 @@ mod win_entry {
         for mut next in due {
             let car = next.car;
             if !is_live(&car) {
+                st.delivered.retain(|other| other.id != car.id);
                 continue;
             }
             let now = parts.on(ctx, car.vehicle);
