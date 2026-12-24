@@ -4,9 +4,10 @@
 
 pub mod catalog;
 pub mod garage;
-pub mod look;
+pub mod looks;
 pub mod map;
 pub mod purchase;
+pub mod seat;
 pub mod stands;
 pub mod ui;
 
@@ -382,7 +383,8 @@ mod win_entry {
     use std::sync::{Mutex, OnceLock};
 
     use super::*;
-    use crate::look::SeatChange;
+    use crate::looks::Looks;
+    use crate::seat::{Seat, SeatChange};
     use larp_native::bank::LiveBank;
     use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker};
     use larp_native::log::ModLogger;
@@ -406,7 +408,8 @@ mod win_entry {
     const SPAWN_TIMEOUT_MS: i32 = 45_000;
     const DELIVERY_STAGE_RADIUS_M: f32 = 95.0;
     const PARKING_LOOK_EVERY_MS: i32 = 500;
-    const DEV_LOG: bool = cfg!(feature = "dev-log");
+    /// Time for a new vehicle, or for new parts on it, to load.
+    const REDRESS_MS: i32 = 1_500;
 
     struct PendingVehicleSpawn {
         model_hash: u64,
@@ -414,7 +417,24 @@ mod win_entry {
         deadline_ms: i32,
     }
 
+    /// A vehicle of the fleet out in the world.
+    #[derive(Clone, Copy)]
+    struct Delivered {
+        id: u64,
+        vehicle: EntityHandle,
+        model_hash: u64,
+    }
+
+    /// A delivered vehicle that is to get its look back.
+    struct Redress {
+        car: Delivered,
+        at_ms: i32,
+        is_done: bool,
+    }
+
     struct DeliveryStage {
+        /// Which one of the fleet it is.
+        car_id: Option<u64>,
         model_hash: u64,
         display_name: String,
         dealer_name: String,
@@ -578,15 +598,18 @@ mod win_entry {
         pending_delivery_blip: Option<[f32; 3]>,
         pending_remove_blips: Vec<i32>,
         store: SidecarStore,
-        seat: crate::look::Seat,
-        /// The parts of the owned vehicle the player got in, if they could be read.
+        looks: Looks,
+        /// The vehicles of the fleet that were brought to the player since the game was loaded.
+        delivered: Vec<Delivered>,
+        redress: Option<Redress>,
+        seat: Seat,
+        /// The parts of the delivered vehicle the player got in, if they could be read.
         parts_before: Option<Vec<u32>>,
     }
 
     struct LiveRuntime {
         registry: NativeRegistry,
         parking: Option<parking::Parking>,
-        /// Bound for development logging only.
         parts: Option<LiveParts>,
         bank: Option<LiveBank>,
         notifier: Option<LiveNotifier>,
@@ -604,35 +627,71 @@ mod win_entry {
 
     static LIVE_RUNTIME: OnceLock<LiveRuntime> = OnceLock::new();
 
-    /// Logs the parts of an owned vehicle as the player gets in, and what changed as they get out.
-    fn log_parts(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, ped: EntityHandle) {
+    /// Keeps the look of a delivered vehicle when the player gets out of it, and puts the one it was
+    /// left with back on a new one.
+    fn follow_looks(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, ped: EntityHandle, save_id: SaveIdentity, now_ms: i32) {
         let Some(parts) = rt.parts.as_ref().filter(|_| ctx.has_script_handler()) else {
             return;
         };
+        let is_live = |car: &Delivered| is_live_vehicle(ctx, &rt.registry, car.vehicle, car.model_hash);
+        if let Some(mut car) = st.redress.take_if(|car| now_ms >= car.at_ms) {
+            if let (true, Some(kept), Some(now)) =
+                (is_live(&car.car), st.looks.of(car.car.id), parts.on(ctx, car.car.vehicle))
+            {
+                let missing = PartsChange::between(&now, kept);
+                rt.logger.info(&format!(
+                    "look of car {}: {} parts now, {} kept; {} {:08x?}, not kept {:08x?}",
+                    car.car.id, now.len(), kept.len(),
+                    if car.is_done { "still missing" } else { "fitting" }, missing.fitted, missing.taken_off
+                ));
+                if !car.is_done {
+                    for &part in &missing.fitted {
+                        let args = [NativeValue::Handle(car.car.vehicle), NativeValue::Uint(part), NativeValue::Bool(false)];
+                        let _ = ctx.call(&rt.registry, hashes::SET_VEHICLE_MOD_ADD, &args);
+                    }
+                    // Looked at once more, for the log.
+                    (car.is_done, car.at_ms) = (true, now_ms.saturating_add(REDRESS_MS));
+                    st.redress = Some(car);
+                } else if !missing.fitted.is_empty() {
+                    // Not to be followed, or the look it could not be given would be lost for good.
+                    st.delivered.retain(|other| other.id != car.car.id);
+                }
+            }
+        }
+
         let args = [NativeValue::Handle(ped), NativeValue::Bool(false)];
         let Ok(NativeValue::Handle(vehicle)) = ctx.call(&rt.registry, hashes::GET_VEHICLE_PED_IS_IN, &args) else {
             return;
         };
         for change in st.seat.step(Some(vehicle).filter(|vehicle| vehicle.is_valid())) {
-            let (SeatChange::GotIn(vehicle) | SeatChange::GotOut(vehicle)) = change;
-            let cars = st.mod_state.fleet.cars();
-            let Some(car) = cars.iter().find(|car| is_live_vehicle(ctx, &rt.registry, vehicle, car.model_hash)) else {
-                continue;
-            };
-            let now = parts.on(ctx, vehicle);
-            match (change, st.parts_before.take(), &now) {
-                (_, _, None) => rt.logger.info(&format!("parts of {} could not be read", car.display_name)),
-                (SeatChange::GotOut(_), Some(before), Some(now)) => {
-                    let change = PartsChange::between(&before, now);
-                    rt.logger.info(&format!(
-                        "got out of {}: {} parts, fitted {:08x?}, taken off {:08x?}",
-                        car.display_name, now.len(), change.fitted, change.taken_off
-                    ));
+            let mine = |vehicle| st.delivered.iter().find(|car| car.vehicle == vehicle).copied().filter(is_live);
+            match change {
+                SeatChange::GotIn(vehicle) => {
+                    st.parts_before = mine(vehicle).and_then(|car| parts.on(ctx, car.vehicle));
                 }
-                (_, _, Some(now)) => rt.logger.info(&format!("in {}: parts {now:08x?}", car.display_name)),
-            }
-            if matches!(change, SeatChange::GotIn(_)) {
-                st.parts_before = now;
+                SeatChange::GotOut(vehicle) => {
+                    let before = st.parts_before.take();
+                    let is_plain_yet = |car: &Delivered| st.redress.as_ref().is_some_and(|next| next.car.id == car.id);
+                    let Some(car) = mine(vehicle).filter(|car| !is_plain_yet(car)) else {
+                        continue;
+                    };
+                    let Some(now) = parts.on(ctx, vehicle) else {
+                        rt.logger.warn(&format!("the parts of car {} could not be read", car.id));
+                        continue;
+                    };
+                    if let Some(change) = before.map(|before| PartsChange::between(&before, &now)) {
+                        rt.logger.info(&format!(
+                            "got out of car {}: {} parts, fitted {:08x?}, taken off {:08x?}",
+                            car.id, now.len(), change.fitted, change.taken_off
+                        ));
+                    }
+                    let fleet = &st.mod_state.fleet;
+                    st.looks.forget_all_but(|id| fleet.cars().iter().any(|car| car.id == id));
+                    if fleet.cars().iter().any(|owned| owned.id == car.id) && st.looks.keep(car.id, now) {
+                        let saved = st.looks.save(&st.store, save_id).is_ok();
+                        rt.logger.info(&format!("kept the look of car {}: saved={saved}", car.id));
+                    }
+                }
             }
         }
     }
@@ -703,8 +762,8 @@ mod win_entry {
             ));
         }
 
-        if DEV_LOG && in_world && is_playing && !is_dead {
-            log_parts(ctx, rt, &mut st, ped_handle);
+        if in_world && is_playing && !is_dead {
+            follow_looks(ctx, rt, &mut st, ped_handle, SaveIdentity { slot: 1, generation: 1 }, now_ms);
         }
 
         // Place clean pause-map dealership icons (BLIP_STYLE_SAFEHOUSE + BLIP_CAR sprite)
@@ -757,6 +816,7 @@ mod win_entry {
             let mut boarded = false;
             let mut lost = false;
             let mut no_place = false;
+            let mut arrived = None;
             if let Some(ref mut ds) = st.delivery_stage {
                 let dx = player_pos.x - ds.pos[0];
                 let dy = player_pos.y - ds.pos[1];
@@ -794,6 +854,7 @@ mod win_entry {
                         .find(|&veh| ds.vehicle.found(veh, now_ms));
                     if let Some(veh) = found {
                         let ok = register_owned_vehicle(ctx, &rt.registry, veh);
+                        arrived = ds.car_id.map(|id| Delivered { id, vehicle: veh, model_hash: ds.model_hash });
                         rt.logger.info(&format!(
                             "registered {} at {} (owned+not_stolen+tracked={ok})",
                             ds.display_name, ds.dealer_name
@@ -820,6 +881,12 @@ mod win_entry {
                         ) == Ok(NativeValue::Handle(veh));
                 }
                 lost = ds.vehicle == StagedVehicle::Lost;
+            }
+            if let Some(car) = arrived {
+                // One that was brought before stays as it is, and is no longer the one to go by.
+                st.delivered.retain(|other| other.id != car.id);
+                st.delivered.push(car);
+                st.redress = Some(Redress { car, at_ms: now_ms.saturating_add(REDRESS_MS), is_done: false });
             }
             if no_place && end_delivery(&mut st).is_some() {
                 send_notice(rt, &mut st, NO_PARKING.into());
@@ -1212,6 +1279,7 @@ mod win_entry {
                                 replace_delivery(rt, &mut st);
                                 st.pending_delivery_blip = Some(spot);
                                 st.delivery_stage = Some(DeliveryStage {
+                                    car_id: Some(car.id),
                                     model_hash: car.model_hash,
                                     display_name: car.display_name.clone(),
                                     dealer_name: "Free Delivery".into(),
@@ -1351,6 +1419,8 @@ mod win_entry {
             // Every purchase gets its card, though the text matches the last one.
             st.last_toast_sent = None;
             let _ = st.mod_state.fleet.save(&st.store, save_id, save_id);
+            // The purchase put it at the end of the list.
+            let bought = st.mod_state.fleet.cars().last().map(|car| car.id);
             replace_delivery(rt, &mut st);
             match delivery.delivery_mode {
                 DeliveryMode::DeliverLocally => {
@@ -1359,6 +1429,7 @@ mod win_entry {
                         let spot = placement.pos;
                         st.pending_delivery_blip = Some(spot);
                         st.delivery_stage = Some(DeliveryStage {
+                            car_id: bought,
                             model_hash: delivery.model_hash,
                             display_name: delivery.display_name.to_string(),
                             dealer_name: "Local Delivery".into(),
@@ -1397,6 +1468,7 @@ mod win_entry {
                     let dist2d = (dx * dx + dy * dy).sqrt();
                     st.pending_delivery_blip = Some(dpos);
                     st.delivery_stage = Some(DeliveryStage {
+                        car_id: bought,
                         model_hash: delivery.model_hash,
                         display_name: delivery.display_name.to_string(),
                         dealer_name: delivery.dealer_name.to_string(),
@@ -1463,10 +1535,7 @@ mod win_entry {
         let bank = LiveBank::bind(&image);
         let notifier = LiveNotifier::bind(&image);
         let spawner = LiveVehicleSpawner::bind(&image);
-        let parts = DEV_LOG.then(|| LiveParts::bind(&image)).flatten();
-        if DEV_LOG {
-            logger.info(&format!("development log: vehicle parts readable={}", parts.is_some()));
-        }
+        let parts = LiveParts::bind(&image);
         logger.info(&format!(
             "Leonida Super Autos app: natives={} bank_ok={} notify_ok={} spawner_ok={} xgamesave_ok={}",
             DEALERSHIP_SLICE_NATIVES.len(),
@@ -1505,6 +1574,11 @@ mod win_entry {
             logger.info(&format!("loaded {} saved cars in My Garage fleet", loaded_fleet.cars().len()));
             mod_state.fleet = loaded_fleet;
         }
+        let looks = Looks::load(&store, save_id).unwrap_or_else(|err| {
+            logger.warn(&format!("the looks of the fleet could not be read: {err:?}"));
+            Looks::default()
+        });
+        logger.info(&format!("vehicle looks can be kept: {}", parts.is_some()));
         let _ = LIVE_RUNTIME.set(LiveRuntime {
             registry,
             parking: parking::bind(&image),
@@ -1537,7 +1611,10 @@ mod win_entry {
                 pending_delivery_blip: None,
                 pending_remove_blips: Vec::new(),
                 store,
-                seat: crate::look::Seat::default(),
+                looks,
+                delivered: Vec::new(),
+                redress: None,
+                seat: Seat::default(),
                 parts_before: None,
             }),
             _tick: tick,

@@ -61,6 +61,7 @@ The imported table supplies map pins and purchase prices. BuckMe Foreclosures pa
 - The names and coordinates of places (`career-garage/src/places.rs`, `venues.rs`, `jobs/`) and the names of vehicles come from VISE's catalogues (MIT, see section 1), which credit [gta6-runtime-hashes](https://github.com/shyncf-source/gta6-runtime-hashes) for the places.
 - The Lüser wordmark (`larp-native/assets/luser_wordmark_256.bin`) is drawn with the [Ubuntu font](https://design.ubuntu.com/font) (Ubuntu Font Licence 1.0). The font itself is not included.
 
+- The names and purpose of the natives that list a vehicle's parts (`larp-native/src/parts.rs`) and hitch a trailer (`trailer.rs`), and the names of the trailer models, come from [OpenRage's native database][openrage-natives] (MIT, Copyright (c) 2026 OpenRage contributors).
 
 ## Gang operation map positions
 
@@ -81,6 +82,7 @@ in [the Xbox 1.0.2.1 runtime dataset][runtime-pins], without bundling that datas
 [cc-by]: https://creativecommons.org/licenses/by/4.0/
 [open-map-data]: https://github.com/fbritoferreira/gta6/blob/3ebf85612c8887a8ab49fc2c5c7642299b2d8ef1/public/data/locations.json
 [open-map-coordinates]: https://github.com/fbritoferreira/gta6/blob/3ebf85612c8887a8ab49fc2c5c7642299b2d8ef1/docs/mobile.md
+[openrage-natives]: https://github.com/ragetools/openrage/blob/5f5c0d5dd4e38c6938434a289377b9694ededafc/assets/gta6_script_names/natives-gta6-merged.json
 [openrage-programs]: https://github.com/ragetools/openrage/blob/5f5c0d5dd4e38c6938434a289377b9694ededafc/assets/gta6_script_names/names-programs.tsv
 [openrage-compounds]: https://github.com/ragetools/openrage/blob/5f5c0d5dd4e38c6938434a289377b9694ededafc/assets/gta6_script_names/names-text.tsv
 [runtime-pins]: https://github.com/shyncf-source/gta6-runtime-hashes/blob/8ac2664ca929a279d8a14033e80985c1af9c1077/data/map_pins.tsv

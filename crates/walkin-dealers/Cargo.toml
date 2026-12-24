@@ -15,7 +15,3 @@ larp-native = { path = "../larp-native" }
 
 [lints]
 workspace = true
-
-[features]
-# Logs the parts of owned vehicles when the player gets in and out. For development.
-dev-log = []

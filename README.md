@@ -149,7 +149,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Other people's phone apps:** a mod that uses `larp_phone_host.dll` can charge your BuckMe account at any time, open on the phone or not. You get a card naming the app each time, but only install apps you trust.
 
-> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and mail jobs, buying a business and collecting its daily rent work too. The truck job hands out its truck and route, but there is no trailer to haul yet, and no delivery has been confirmed through to payment. Car delivery and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and mail jobs, buying a business and collecting its daily rent work too. The truck job's trailer, the garage remembering how you left a vehicle, app waypoints and car delivery are new or untested in game. The police delay has not been seen to hold anyone back in our logs so far. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
 > **Showroom controls:** This build suspends walk-in showroom controls while the phone is up. Update `larp_walkin_dealers.dll` to get this change.
 
@@ -167,6 +167,14 @@ A parody gig-work app with two tabs, on the phone's app grid.
 - **Settings:** passenger reactions on or off, and a pay multiplier for Lüser's jobs only. WageSlave has its own.
 
 Work vehicles are yours to use until you are paid; take one after that and it counts as stolen.
+
+### WageSlave truck driver
+
+The truck waits with a trailer already hitched. At the destination, stop and unhitch it with **E** or **D-pad Right**, then park and get out to get paid. If the trailer comes off on the way, back up to it, stop and press the same button. A wrecked trailer ends the job without pay. Where there is no room for a trailer the truck comes by itself, and driving it to the destination is enough.
+
+### My Garage
+
+Get out of a vehicle that **Leonida Super Autos** delivered to you, and its parts are remembered for the next time it is delivered. A vehicle that was out in the world when you loaded a save is not followed until it has been delivered again.
 
 In **BuckMe Foreclosures**, select **Route** from **For Sale** to set a waypoint. When you walk up to an unowned listing, press **Up Arrow** while the sale notification is on screen to open **Nearby** with the property selected. Select **Buy**, then select **Confirm** to purchase it. You can also open **Nearby** directly from the phone app.
 
@@ -293,7 +301,7 @@ cargo build --release --target x86_64-pc-windows-msvc --workspace
 
 ---
 
-Building `career-garage` or `walkin-dealers` with `--features dev-log` writes what is only of use for finding out more about the game to its log, such as the voice lines people near by say or the parts of your vehicles. Published builds leave it out.
+Building `career-garage` with `--features dev-log` writes what is only of use for finding out more about the game to its log, such as the voice lines people near by say. Published builds leave it out.
 
 ---
 
