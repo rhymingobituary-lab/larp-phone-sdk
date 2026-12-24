@@ -19,6 +19,10 @@ pub const DROP_FOOD: &str = "Set down: E / D-pad Right";
 pub const DELIVER_FOOD: &str = "Deliver the food";
 pub const GETTING_IN: &str = "Wait for your passenger to get in";
 pub const PASSENGER_LOST: &str = "Passenger lost. Ride over, no pay";
+pub const UNHITCH: &str = "Stop and unhitch: E / D-pad Right";
+pub const TRAILER_OFF: &str = "Trailer came off. Back up, press E";
+pub const TRAILER_ON: &str = "Trailer hitched. Carry on";
+pub const TRAILER_LOST: &str = "Trailer lost. Job over, no pay";
 pub const NO_PARKING_YET: &str = "No free parking yet. Please wait";
 
 /// Which side of the Lüser app a job is on, or `None` for WageSlave's own.

@@ -11,6 +11,7 @@ pub mod pay;
 pub mod progress;
 pub mod reactions;
 pub mod shift;
+pub mod haul;
 pub mod inside;
 pub mod venues;
 
@@ -104,10 +105,19 @@ mod win_entry {
     use larp_native::staging::StagedVehicle;
     use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
+    use larp_native::trailer::LiveTrailers;
     use larp_native::waypoint::{LentWaypoint, LiveWaypoint};
 
     const ARRIVAL_RADIUS_M: f32 = 18.0;
     const VENUE_SPAWN_RADIUS_M: f32 = 95.0;
+    const TRUCK_HALF_LENGTH_M: f32 = 4.5;
+    /// Half the length of a truck with its trailer, and how far the truck is in front of the middle.
+    const RIG_HALF_LENGTH_M: f32 = 11.0;
+    const TRUCK_FORWARD_M: f32 = 6.5;
+    /// How long to look for that much room before the truck comes by itself.
+    const RIG_ROOM_MS: i32 = 30_000;
+    /// The models `trailers` and `freighttrailer`: the first that the game has is used.
+    const TRAILERS: [u64; 2] = [0xFE29_572E_616C_25AD, 0x1D8B_67FC_5923_E749];
     const VENUE_PROMPT_RADIUS_M: f32 = 28.0;
     const VENUE_BOARD_RADIUS_M: f32 = 45.0;
     const BUCKME_POPUP_DELAY_MS: i32 = 2_500;
@@ -206,6 +216,20 @@ mod win_entry {
         no_parking_sent: bool,
         parking_search: parking::JobSearch,
         pending_route: Option<(crate::jobs::Point, String)>,
+        /// Whether to find room for a trailer too, and since when that has been tried.
+        has_trailer: bool,
+        room_since_ms: Option<i32>,
+    }
+
+    /// The trailer of a truck job.
+    #[derive(Default)]
+    struct HaulRun {
+        rules: crate::haul::Haul,
+        vehicle: StagedVehicle,
+        model: u64,
+        /// Where it is made, and until when to try.
+        at: [f32; 3],
+        deadline_ms: Option<i32>,
     }
 
     /// The food carried by hand on a Food Delivery shift.
@@ -287,6 +311,7 @@ mod win_entry {
         pending_spawns: VecDeque<PendingVehicleSpawn>,
         venue_stage: Option<VenuePickupStage>,
         food: Option<FoodRun>,
+        haul: Option<HaulRun>,
         /// The marker once it was moved to a road, and when to look for one next.
         roadside_marker: Option<RoadMarker>,
         next_road_look_ms: i32,
@@ -335,6 +360,7 @@ mod win_entry {
         doors: Option<Doors>,
         waypoint: Option<LiveWaypoint>,
         plates: Option<LivePlates>,
+        trailers: Option<LiveTrailers>,
         bank: Option<LiveBank>,
         notifier: Option<LiveNotifier>,
         spawner: Option<LiveVehicleSpawner>,
@@ -523,6 +549,8 @@ mod win_entry {
         }
         let boarded = st.work_vehicle.take();
         st.pending_releases.extend(boarded.map(|(veh, model)| (veh, model, stolen)));
+        let trailer = st.haul.take().and_then(|haul| haul.vehicle.handle().map(|veh| (veh, haul.model, false)));
+        st.pending_releases.extend(trailer);
     }
 
     fn work_vehicle_placement(
@@ -533,10 +561,191 @@ mod win_entry {
         now_ms: i32,
     ) -> Result<VehiclePlacement, parking::NoPlace> {
         let venue = stage.venue.pos;
-        parking::for_job(
+        let looking_since = *stage.room_since_ms.get_or_insert(now_ms);
+        if stage.has_trailer && now_ms.saturating_sub(looking_since) >= RIG_ROOM_MS {
+            rt.logger.info(&format!("no room for a trailer at {}: the truck comes by itself", stage.venue.name));
+            stage.has_trailer = false;
+            stage.parking_half_length = TRUCK_HALF_LENGTH_M;
+            stage.parking_search = parking::JobSearch::default();
+        }
+        let found = parking::for_job(
             ctx, &rt.registry, rt.parking.as_ref(), [venue.x, venue.y, venue.z],
             player, stage.parking_half_length, &mut stage.parking_search, now_ms,
-        )
+        );
+        if stage.has_trailer { found.map(|place| place.moved_forward(TRUCK_FORWARD_M)) } else { found }
+    }
+
+    /// Has the trailer made behind the truck, and keeps hold of it.
+    fn fetch_trailer(ctx: GameContext, rt: &LiveRuntime, haul: &mut HaulRun, truck: EntityHandle, now_ms: i32) {
+        let registry = &rt.registry;
+        if haul.vehicle == StagedVehicle::NotSpawned {
+            let is = |native, model| ctx.call(registry, native, &[NativeValue::U64(model)]) == Ok(NativeValue::Bool(true));
+            let model = TRAILERS.into_iter().find(|&m| is(hashes::IS_MODEL_VALID, m) && is(hashes::IS_MODEL_A_VEHICLE, m));
+            let ask = |native, args: &[NativeValue]| ctx.call(registry, native, args).ok();
+            let at = ask(hashes::GET_ENTITY_COORDS, &[NativeValue::Handle(truck), NativeValue::Bool(true)]);
+            let heading = ask(hashes::GET_ENTITY_HEADING, &[NativeValue::Handle(truck)]);
+            let (Some(model), Some(spawner), Some(NativeValue::Vec3(at)), Some(NativeValue::Float(heading))) =
+                (model, rt.spawner, at, heading)
+            else {
+                rt.logger.warn(&format!("no trailer can be made: model={model:x?}"));
+                haul.vehicle.spawn_failed();
+                return;
+            };
+            let deadline_ms = *haul.deadline_ms.get_or_insert(now_ms.saturating_add(SPAWN_TIMEOUT_MS));
+            let half_length = parking::trailer_half_length(ctx, registry, model);
+            let behind = TRUCK_HALF_LENGTH_M + half_length.unwrap_or(7.0) + 0.5;
+            let place = VehiclePlacement::fixed(at, heading).moved_forward(-behind);
+            (haul.model, haul.at) = (model, place.pos);
+            let already_there = vehicles_near(ctx, registry, place.pos, model, false);
+            // SAFETY: only called from a validated script tick.
+            match unsafe { spawner.try_spawn(ctx, registry, model, place.pos, heading, None) } {
+                SpawnSubmitResult::Queued(id) => {
+                    rt.logger.info(&format!(
+                        "trailer {model:#x} made at {:.1?}, {behind:.1}m behind the truck, half length {half_length:?}, queue_id={id}",
+                        place.pos
+                    ));
+                    haul.vehicle.spawned(now_ms, already_there);
+                }
+                SpawnSubmitResult::StreamingModel | SpawnSubmitResult::QueueBusy if now_ms < deadline_ms => {}
+                other => {
+                    rt.logger.warn(&format!("trailer could not be made: {other:?}"));
+                    haul.vehicle.spawn_failed();
+                }
+            }
+        }
+        if haul.vehicle.is_searching() {
+            let found = vehicles_near(ctx, registry, haul.at, haul.model, haul.vehicle.is_hard_to_find(now_ms))
+                .into_iter()
+                .find(|&veh| haul.vehicle.found(veh, now_ms));
+            if let Some(trailer) = found {
+                keep_vehicle(ctx, registry, trailer);
+                set_theirs_to_use(ctx, registry, trailer, true);
+            } else if haul.vehicle.gave_up(now_ms) {
+                rt.logger.warn("the trailer was made but not found");
+            }
+        }
+    }
+
+    /// Follows the trailer of a truck job for one tick.
+    fn drive_haul(
+        ctx: GameContext,
+        rt: &LiveRuntime,
+        st: &mut LiveState,
+        ped: EntityHandle,
+        pressed: bool,
+        now_ms: i32,
+    ) {
+        use crate::haul::{Order, Seen, Trailer};
+        let Some(trailers) = rt.trailers.as_ref().filter(|_| ctx.has_script_handler()) else {
+            return;
+        };
+        if st.venue_stage.as_ref().is_some_and(|vs| !vs.has_trailer) {
+            st.haul = None;
+        }
+        let Some(mut haul) = st.haul.take() else {
+            return;
+        };
+        let registry = &rt.registry;
+        let waiting = st.venue_stage.as_ref().and_then(|vs| match vs.vehicle {
+            StagedVehicle::Ready(truck) => Some((truck, vs.spec.model_hash)),
+            _ => None,
+        });
+        let truck = st.work_vehicle.or(waiting).filter(|&(truck, model)| is_live_vehicle(ctx, registry, truck, model));
+        if let Some((truck, _)) = truck {
+            fetch_trailer(ctx, rt, &mut haul, truck, now_ms);
+        }
+        if let Some(trailer) = haul.vehicle.handle() {
+            haul.vehicle.settled(now_ms, is_live_vehicle(ctx, registry, trailer, haul.model));
+        }
+        let where_is = |vehicle: EntityHandle| {
+            match ctx.call(registry, hashes::GET_ENTITY_COORDS, &[NativeValue::Handle(vehicle), NativeValue::Bool(true)]) {
+                Ok(NativeValue::Vec3(at)) => Some(at),
+                _ => None,
+            }
+        };
+        let trailer = match haul.vehicle {
+            StagedVehicle::Ready(trailer) => Some(trailer),
+            _ => None,
+        };
+        let is_wreck = trailer.is_some_and(|trailer| rt.props.is_some_and(|props| props.is_dead(ctx, trailer)));
+        let trailer_at = trailer.and_then(where_is);
+        let truck_at = truck.and_then(|(truck, _)| where_is(truck));
+        let away = |a: Option<[f32; 3]>, b: Option<[f32; 3]>| a.zip(b).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]));
+        let target = st.mod_state.active_shift.as_ref()
+            .filter(|s| st.venue_stage.is_none() && matches!(s.stage, ShiftStage::ToDropoff { .. }))
+            .map(|s| [s.active_target.x, s.active_target.y, s.active_target.z]);
+        let seen = Seen {
+            now_ms,
+            is_truck_ready: truck.is_some(),
+            trailer: match (haul.vehicle == StagedVehicle::Lost || is_wreck, trailer) {
+                (true, _) => Trailer::Gone,
+                (false, Some(_)) => Trailer::Ready,
+                (false, None) => Trailer::Coming,
+            },
+            is_hitched: truck.and_then(|(truck, _)| trailers.is_hitched(ctx, truck)),
+            in_truck: truck.is_some_and(|(truck, _)| {
+                ctx.call(registry, hashes::GET_VEHICLE_PED_IS_IN, &[NativeValue::Handle(ped), NativeValue::Bool(false)])
+                    == Ok(NativeValue::Handle(truck))
+            }),
+            has_stopped: truck.is_some_and(|(truck, _)| {
+                matches!(
+                    ctx.call(registry, hashes::GET_ENTITY_SPEED, &[NativeValue::Handle(truck)]),
+                    Ok(NativeValue::Float(speed)) if speed < 1.0
+                )
+            }),
+            pressed,
+            is_delivering: target.is_some(),
+            to_target_m: away(trailer_at, target),
+            from_truck_m: away(trailer_at, truck_at),
+        };
+        let order = haul.rules.step(&seen);
+        if let Some(order) = order {
+            rt.logger.info(&format!(
+                "trailer: {order:?} (hitched={:?}, {:?} m to go, {:?} m from the truck)",
+                seen.is_hitched, seen.to_target_m, seen.from_truck_m
+            ));
+        }
+        let title = venue_title(st);
+        match order {
+            Some(Order::Hitch) => {
+                if let Some(((truck, _), trailer)) = truck.zip(trailer) {
+                    trailers.hitch(ctx, truck, trailer);
+                }
+            }
+            Some(Order::Unhitch) => {
+                if let Some((truck, _)) = truck {
+                    trailers.unhitch(ctx, truck);
+                }
+            }
+            Some(Order::TellToUnhitch) => {
+                st.active_objective_label = messages::UNHITCH.into();
+                post_note_from(rt, &title, messages::UNHITCH);
+            }
+            Some(Order::TellItCameOff) => {
+                if let Some(at) = trailer_at {
+                    set_marker(ctx, rt, st, at, true);
+                }
+                post_note_from(rt, &title, messages::TRAILER_OFF);
+            }
+            Some(Order::TellHitchedAgain) => {
+                if let Some(target) = target {
+                    set_marker(ctx, rt, st, target, false);
+                }
+                post_note_from(rt, &title, messages::TRAILER_ON);
+            }
+            Some(Order::Delivered) | None => {}
+            Some(Order::GoWithout) => {
+                let left = haul.vehicle.handle().map(|trailer| (trailer, haul.model, false));
+                st.pending_releases.extend(left);
+                return;
+            }
+            Some(Order::Lost) => {
+                st.haul = Some(haul);
+                end_shift_unpaid(ctx, rt, st, messages::TRAILER_LOST);
+                return;
+            }
+        }
+        st.haul = Some(haul);
     }
 
     fn set_marker(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, pos: [f32; 3], is_vehicle: bool) {
@@ -1424,6 +1633,7 @@ mod win_entry {
         if now_ms > 0 && now_ms < st.last_now_ms {
             st.pending_buckme_popup = None;
             st.venue_stage = None;
+            st.haul = None;
             leave_food(ctx, rt, &mut st);
             st.next_carried_look_ms = 0;
             st.next_peds_look_ms = 0;
@@ -1505,7 +1715,7 @@ mod win_entry {
             dress_up(ctx, rt, &mut st, now_ms);
             send_off_passengers(ctx, rt, &mut st, player_pos, now_ms);
             if !mission_active {
-                let drop_pressed = st.food.is_some()
+                let set_down = (st.food.is_some() || st.haul.is_some())
                     && is_playing
                     && !st.mod_state.menu.open
                     && !rt.native_phone.is_some_and(|phone| phone.is_phone_open())
@@ -1513,7 +1723,8 @@ mod win_entry {
                     && (input.edge(KeyCode::InteractE).just_pressed || input.edge(KeyCode::DpadRight).just_pressed)
                     && ctx.call(&rt.registry, hashes::IS_PLAYER_CONTROL_ON, &[NativeValue::Int(0)])
                         == Ok(NativeValue::Bool(true));
-                drive_food(ctx, rt, &mut st, (ped_handle, player_pos), is_dead, drop_pressed, now_ms);
+                drive_food(ctx, rt, &mut st, (ped_handle, player_pos), is_dead, set_down, now_ms);
+                drive_haul(ctx, rt, &mut st, ped_handle, set_down, now_ms);
                 drive_ride(ctx, rt, &mut st, (ped_handle, player_pos), now_ms);
                 drive_park_up(ctx, rt, &mut st, now_ms);
             }
@@ -1778,7 +1989,7 @@ mod win_entry {
                             (Some(food), _) => matches!(food.carry.cargo(), Cargo::Delivered { .. }),
                             (None, Some(ride)) if s.stage == ShiftStage::ToPickup => ride.rules.is_picked_up(),
                             (None, Some(ride)) => ride.rules.is_dropped_off(),
-                            (None, None) => dist2d <= ARRIVAL_RADIUS_M,
+                            (None, None) => st.haul.as_ref().map_or(dist2d <= ARRIVAL_RADIUS_M, |haul| haul.rules.is_delivered()),
                         };
                         if arrived {
                             match s.stage {
@@ -1976,6 +2187,8 @@ mod win_entry {
                         retire_work_vehicle(&mut st, false);
                         leave_food(ctx, rt, &mut st);
                         st.food = job.is_hand_delivered().then(FoodRun::default);
+                        let has_trailer = job == crate::jobs::JobKind::Truck && rt.trailers.is_some();
+                        st.haul = has_trailer.then(HaulRun::default);
                         let venue = crate::venues::nearest_venue(job, player_pos);
                         let spec = crate::venues::vehicle_spec_for(job);
                         let first_route = actions.into_iter().find_map(|a| match a {
@@ -1987,7 +2200,8 @@ mod win_entry {
                             venue,
                             spec,
                             parking_half_length: match job {
-                                crate::jobs::JobKind::Truck => 4.5,
+                                crate::jobs::JobKind::Truck if has_trailer => RIG_HALF_LENGTH_M,
+                                crate::jobs::JobKind::Truck => TRUCK_HALF_LENGTH_M,
                                 crate::jobs::JobKind::Mail => 3.7,
                                 crate::jobs::JobKind::Food => 1.2,
                                 _ => 3.0,
@@ -2002,6 +2216,8 @@ mod win_entry {
                             no_parking_sent: false,
                             parking_search: parking::JobSearch::default(),
                             pending_route: first_route,
+                            has_trailer,
+                            room_since_ms: None,
                         });
                         let label = messages::start(job, spec.display_name, crate::places::name_of(venue.pos).unwrap_or(venue.name));
                         let title = venue_title(&st);
@@ -2130,6 +2346,7 @@ mod win_entry {
             doors: Doors::bind(&image),
             waypoint: LiveWaypoint::bind(&image),
             plates: LivePlates::bind(&image),
+            trailers: LiveTrailers::bind(&image),
             bank,
             notifier,
             spawner,
@@ -2146,6 +2363,7 @@ mod win_entry {
                 pending_spawns: VecDeque::new(),
                 venue_stage: None,
                 food: None,
+                haul: None,
                 roadside_marker: None,
                 next_road_look_ms: 0,
                 ride: None,

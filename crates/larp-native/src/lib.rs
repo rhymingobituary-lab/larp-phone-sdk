@@ -37,6 +37,7 @@ pub mod spawn;
 pub mod staging;
 pub mod story;
 pub mod tick;
+pub mod trailer;
 pub mod ui;
 pub mod vehicles;
 pub mod waypoint;

@@ -107,6 +107,13 @@ impl VehiclePlacement {
         Self { is_parking_bay: false, ..Self::in_bay(footprint) }
     }
 
+    /// The same ground, with the vehicle itself `by` metres further forward on it.
+    #[must_use]
+    pub fn moved_forward(self, by: f32) -> Self {
+        let (sin, cos) = self.heading_deg.to_radians().sin_cos();
+        Self { pos: [self.pos[0] - sin * by, self.pos[1] + cos * by, self.pos[2]], ..self }
+    }
+
     pub fn is_parking_bay(self) -> bool {
         self.is_parking_bay
     }
@@ -209,8 +216,20 @@ fn half_size_of(min: [f32; 3], max: [f32; 3], largest: (f32, f32)) -> Option<(f3
     (is_likely(half_length, largest.0) && is_likely(half_width, largest.1)).then_some((half_length, half_width))
 }
 
+/// Half the length of this model, if the game knows it yet and it is likely for a trailer.
+pub fn trailer_half_length(ctx: GameContext, registry: &NativeRegistry, model_hash: u64) -> Option<f32> {
+    let (min, max) = corners(ctx, registry, model_hash)?;
+    Some(max[1].max(-min[1])).filter(|half| (3.0..=9.0).contains(half))
+}
+
 /// How big this model is, or how big the largest of its kind is if the game does not know yet.
 fn half_size(ctx: GameContext, registry: &NativeRegistry, model_hash: u64, craft: Craft) -> (f32, f32) {
+    let largest = craft.half_size();
+    corners(ctx, registry, model_hash).and_then(|(min, max)| half_size_of(min, max, largest)).unwrap_or(largest)
+}
+
+/// The two opposite corners of the box around this model.
+fn corners(ctx: GameContext, registry: &NativeRegistry, model_hash: u64) -> Option<([f32; 3], [f32; 3])> {
     #[repr(C, align(16))]
     struct Corner([f32; 4]);
     let (mut min, mut max) = (Corner([0.0; 4]), Corner([0.0; 4]));
@@ -219,8 +238,7 @@ fn half_size(ctx: GameContext, registry: &NativeRegistry, model_hash: u64, craft
     // SAFETY: the native wrote both corners through the pointers above, if it knows the model.
     let ([x0, y0, z0, _], [x1, y1, z1, _]) =
         unsafe { (std::ptr::read_volatile(&raw const min).0, std::ptr::read_volatile(&raw const max).0) };
-    let largest = craft.half_size();
-    asked.ok().and_then(|_| half_size_of([x0, y0, z0], [x1, y1, z1], largest)).unwrap_or(largest)
+    asked.ok().map(|_| ([x0, y0, z0], [x1, y1, z1]))
 }
 
 /// Whether an aircraft can stand with its middle over ground at `middle`, for ground at `z` a point
@@ -733,6 +751,14 @@ fn find_bay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vehicle_moves_forward_the_way_it_faces() {
+        let at = |heading| VehiclePlacement::fixed([10.0, 20.0, 5.0], heading).moved_forward(3.0).pos;
+        let is_near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.01);
+        assert!(is_near(at(0.0), [10.0, 23.0, 5.0]), "0 faces north");
+        assert!(is_near(at(90.0), [7.0, 20.0, 5.0]), "90 faces west");
+    }
 
     #[test]
     fn a_craft_takes_the_room_it_needs_and_not_that_of_the_largest() {

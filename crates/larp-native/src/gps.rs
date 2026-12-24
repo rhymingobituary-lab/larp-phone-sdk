@@ -496,6 +496,11 @@ fn roadside_spots(
 /// Whether no vehicle is in the way at `spot`. Where the list does not reach nothing is known, which
 /// is not good enough.
 fn is_clear(vehicles: &NearbyVehicles, spot: &RoadsideSpot, half_length: f32) -> bool {
+    /// Longer than this, as with a trailer, the traffic in the next lane would always be too near.
+    const LONG_M: f32 = 6.0;
+    if half_length > LONG_M {
+        return vehicles.is_in_way(spot.pos, spot.heading_deg.to_radians(), half_length) == Some(false);
+    }
     vehicles.is_near(spot.pos, CLEARANCE_M.max(half_length + 2.0)) == Some(false)
 }
 
