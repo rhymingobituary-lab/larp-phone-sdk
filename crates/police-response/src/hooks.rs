@@ -48,18 +48,21 @@ pub const fn is_police_dispatch_type(dispatch_type: i32) -> bool {
     ((POLICE_DISPATCH_TYPE_MASK >> (dispatch_type as u32)) & 1) != 0
 }
 
-/// Whether police are being held back from this incident. `0` in `held` is an empty place.
+/// An empty place among incidents. Their numbers begin at 0, which is the first after loading.
+pub const NO_INCIDENT: u32 = u32::MAX;
+
+/// Whether police are being held back from this incident.
 pub fn is_held(incident_type: i32, id: u32, held: [u32; 3]) -> bool {
-    incident_type == INCIDENT_TYPE_WANTED && id != 0 && held.contains(&id)
+    incident_type == INCIDENT_TYPE_WANTED && id != NO_INCIDENT && held.contains(&id)
 }
 
 /// Where to put `wanted` among the incidents held. One that is held already keeps its place, so that a
 /// detour on another thread never misses it between two writes.
 pub fn places_for(current: [u32; 3], wanted: &[u32]) -> [u32; 3] {
-    let mut places = current.map(|id| if wanted.contains(&id) { id } else { 0 });
+    let mut places = current.map(|id| if wanted.contains(&id) { id } else { NO_INCIDENT });
     for &id in wanted {
         if !places.contains(&id) {
-            if let Some(empty) = places.iter_mut().find(|place| **place == 0) {
+            if let Some(empty) = places.iter_mut().find(|place| **place == NO_INCIDENT) {
                 *empty = id;
             }
         }
@@ -69,20 +72,26 @@ pub fn places_for(current: [u32; 3], wanted: &[u32]) -> [u32; 3] {
 
 /// The incidents that police were sent for during the hold. The game mostly does that once, by a
 /// switch on the incident, and police might never come if it stayed off after the hold.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Owed([AtomicU32; 8]);
+
+impl Default for Owed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Owed {
     pub const fn new() -> Self {
-        Self([const { AtomicU32::new(0) }; 8])
+        Self([const { AtomicU32::new(NO_INCIDENT) }; 8])
     }
 
     pub fn note(&self, id: u32) {
-        if id == 0 || self.0.iter().any(|place| place.load(Ordering::Acquire) == id) {
+        if id == NO_INCIDENT || self.0.iter().any(|place| place.load(Ordering::Acquire) == id) {
             return;
         }
         for place in &self.0 {
-            if place.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            if place.compare_exchange(NO_INCIDENT, id, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 return;
             }
         }
@@ -92,7 +101,7 @@ impl Owed {
 
     pub fn call_off(&self, id: u32) {
         for place in &self.0 {
-            let _ = place.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+            let _ = place.compare_exchange(id, NO_INCIDENT, Ordering::AcqRel, Ordering::Acquire);
         }
     }
 
@@ -102,10 +111,10 @@ impl Owed {
         let mut due = Vec::new();
         for place in &self.0 {
             let id = place.load(Ordering::Acquire);
-            if id == 0 || held.contains(&id) {
+            if id == NO_INCIDENT || held.contains(&id) {
                 continue;
             }
-            let is_taken = place.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok();
+            let is_taken = place.compare_exchange(id, NO_INCIDENT, Ordering::AcqRel, Ordering::Acquire).is_ok();
             if is_taken && in_progress.contains(&id) && !due.contains(&id) {
                 due.push(id);
             }
@@ -206,8 +215,8 @@ pub mod live {
     type FnResolveIncidentHandle = unsafe extern "C" fn(u32) -> *mut u8;
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
-    /// Incidents police are being held back from; `0` is an empty place.
-    static HELD_INCIDENTS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+    /// Incidents police are being held back from.
+    static HELD_INCIDENTS: [AtomicU32; 3] = [const { AtomicU32::new(NO_INCIDENT) }; 3];
     static OWED: Owed = Owed::new();
     /// How often each detour held something back: officers, resources, cruisers, being sent for. The
     /// last one is how often police were sent for after a hold.
@@ -281,7 +290,7 @@ pub mod live {
 
     unsafe fn should_block_incident(incident: *mut u8) -> bool {
         let held = HELD_INCIDENTS.each_ref().map(|place| place.load(Ordering::Acquire));
-        if incident.is_null() || !ACTIVE.load(Ordering::Acquire) || held == [0; 3] {
+        if incident.is_null() || !ACTIVE.load(Ordering::Acquire) || held == [NO_INCIDENT; 3] {
             return false;
         }
         // SAFETY: the game passes a live incident here, or none.

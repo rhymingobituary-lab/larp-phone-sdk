@@ -294,7 +294,7 @@ fn stars_of(ctx: GameContext, registry: &NativeRegistry, case: u32) -> Option<i3
 fn distinct_cases(answers: impl IntoIterator<Item = Option<i32>>) -> Vec<u32> {
     let mut cases = Vec::new();
     for case in answers.into_iter().flatten().filter_map(|case| u32::try_from(case).ok()) {
-        if case != 0 && !cases.contains(&case) {
+        if !cases.contains(&case) {
             cases.push(case);
         }
     }
@@ -370,7 +370,8 @@ mod tests {
 
     #[test]
     fn a_case_that_several_forces_are_on_is_one_case() {
-        assert_eq!(distinct_cases([Some(3), Some(3), Some(-1), None, Some(5), Some(0)]), [3, 5]);
+        assert_eq!(distinct_cases([Some(3), Some(3), Some(-1), None, Some(5)]), [3, 5]);
+        assert_eq!(distinct_cases([Some(0), Some(0)]), [0], "the first case after loading is number 0");
         assert!(distinct_cases([Some(-1), None]).is_empty());
     }
 

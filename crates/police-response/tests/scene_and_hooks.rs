@@ -4,7 +4,7 @@ use larp_police_response::controller::{Action, Gate, Point};
 use larp_police_response::gangs::{NearbyPed, RelationshipGroup};
 use larp_police_response::hooks::{
     apply_four_site_transaction, is_police_dispatch_type, HideoutExclusionZone,
-    is_held, places_for, Owed, INCIDENT_TYPE_WANTED,
+    is_held, places_for, Owed, INCIDENT_TYPE_WANTED, NO_INCIDENT,
 };
 use larp_police_response::mission::MissionState;
 use larp_police_response::scene::{SceneAction, SCENE_RESPONSE_WINDOW_MS};
@@ -108,31 +108,35 @@ fn four_site_police_hook_transaction_rolls_back_atomically_on_partial_failure() 
 
 #[test]
 fn only_the_players_own_cases_are_held() {
-    let held = [7, 9, 0];
-    assert!(is_held(INCIDENT_TYPE_WANTED, 7, held) && is_held(INCIDENT_TYPE_WANTED, 9, held));
+    let held = [7, 0, NO_INCIDENT];
+    assert!(is_held(INCIDENT_TYPE_WANTED, 7, held));
     assert!(!is_held(INCIDENT_TYPE_WANTED, 8, held), "someone else's");
     assert!(!is_held(2, 7, held), "a fire or an injury");
-    assert!(!is_held(INCIDENT_TYPE_WANTED, 0, held), "an empty place is no case");
+    assert!(is_held(INCIDENT_TYPE_WANTED, 0, held), "the first one after loading");
+    assert!(!is_held(INCIDENT_TYPE_WANTED, 0, [NO_INCIDENT; 3]) && !is_held(INCIDENT_TYPE_WANTED, NO_INCIDENT, held));
 }
 
 #[test]
 fn a_case_that_stays_held_keeps_its_place() {
     // Another thread may look between two writes, and must never miss one that is held.
-    assert_eq!(places_for([7, 9, 0], &[9]), [0, 9, 0]);
-    assert_eq!(places_for([0, 9, 0], &[4, 9]), [4, 9, 0]);
-    assert_eq!(places_for([7, 9, 4], &[]), [0; 3]);
-    assert_eq!(places_for([0; 3], &[1, 2, 3, 4]), [1, 2, 3]);
+    const NONE: u32 = NO_INCIDENT;
+    assert_eq!(places_for([7, 9, NONE], &[9]), [NONE, 9, NONE]);
+    assert_eq!(places_for([NONE, 9, NONE], &[0, 9]), [0, 9, NONE]);
+    assert_eq!(places_for([7, 9, 0], &[]), [NONE; 3]);
+    assert_eq!(places_for([NONE; 3], &[0, 1, 2, 3]), [0, 1, 2]);
 }
 
 #[test]
 fn police_that_were_sent_for_during_the_hold_are_sent_for_after_it() {
     let owed = Owed::new();
-    [7, 7, 9, 11, 0].into_iter().for_each(|id| owed.note(id));
+    [7, 7, 9, 11, NO_INCIDENT].into_iter().for_each(|id| owed.note(id));
     assert!(owed.take_due(&[7, 9], &[7, 9, 11]) == [11], "the others are still held");
     assert!(owed.take_due(&[9], &[7, 9]) == [7]);
     assert!(owed.take_due(&[9], &[7, 9]).is_empty(), "only once");
     assert!(owed.take_due(&[], &[8]).is_empty(), "9 is over");
     assert!(owed.take_due(&[], &[9]).is_empty(), "and another one of that number is owed nothing");
+    owed.note(0);
+    assert!(owed.take_due(&[], &[0]) == [0], "the first one after loading");
 }
 
 #[test]
