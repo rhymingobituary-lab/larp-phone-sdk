@@ -99,7 +99,7 @@ typedef struct LarpPhoneApiV1 {
     uint32_t icon_size;     /* 128 (128x128 RGBA8 straight alpha) */
     uint32_t safe_top_px;   /* 264 (top 0..96 status bar, 102..256 reminders card) */
 
-    /* Returns 1 once `larp_phone_host.dll` has attached to GTA VI's script tick & hooks. */
+    /* Returns 1 when the script tick, phone hooks and required player bindings are ready. */
     uint8_t (*is_ready)(void);
 
     /* Returns 1 while Jason/Lucia's 3D smartphone is pulled up. */
@@ -129,7 +129,7 @@ typedef struct LarpPhoneApiV1 {
     /* Consumes a pending launch triggered when the player pressed Select on your tile. */
     uint8_t (*poll_launch)(uint8_t handle);
 
-    /* Marks your app open (1) or closed (0) on the 3D phone glass. */
+    /* Confirm the open (1) after poll_launch, or close (0) back to the home grid. */
     void (*set_app_open)(uint8_t handle, uint8_t open);
 
     /* Polls edge-triggered LARP_PHONE_INPUT_* flags while your app owns the screen. */
@@ -193,6 +193,33 @@ typedef struct LarpPhoneApiV1 {
 
 typedef const LarpPhoneApiV1* (*larp_phone_get_api_v1_fn)(void);
 
+/* Optional waypoint extension. Independent of the layout and export of LarpPhoneApiV1. */
+#define LARP_PHONE_WAYPOINT_ABI_VERSION 1u
+#define LARP_PHONE_WAYPOINT_UNKNOWN 0u
+#define LARP_PHONE_WAYPOINT_PENDING 1u
+#define LARP_PHONE_WAYPOINT_DONE    2u
+#define LARP_PHONE_WAYPOINT_BLOCKED 3u
+#define LARP_PHONE_WAYPOINT_BUSY    4u
+#define LARP_PHONE_WAYPOINT_REFUSED 5u
+
+typedef struct LarpPhoneWaypointV1 {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint8_t (*is_available)(void);
+    /*
+     * While your app owns the phone, queue a destination in world coordinates or clear your own.
+     * The marker stays after the app closes. Clearing restores the previous marker if yours is
+     * still present. The player can replace or remove it from the map at any time.
+     * Returns a request number, or 0 if the request was rejected before reaching the game tick.
+     */
+    uint32_t (*set_destination)(uint8_t handle, float x, float y, float z);
+    uint32_t (*clear_destination)(uint8_t handle);
+    /* LARP_PHONE_WAYPOINT_* for this app's latest request. */
+    uint32_t (*poll_destination)(uint8_t handle, uint32_t request);
+} LarpPhoneWaypointV1;
+
+typedef const LarpPhoneWaypointV1* (*larp_phone_get_waypoint_v1_fn)(void);
+
 #ifdef _WIN32
 #include <windows.h>
 
@@ -218,6 +245,22 @@ static inline const LarpPhoneApiV1* larp_phone_try_load(void) {
     }
     return api;
 }
+/* NULL on hosts released before the optional waypoint extension. */
+static inline const LarpPhoneWaypointV1* larp_phone_try_load_waypoint(void) {
+    HMODULE mod = GetModuleHandleW(L"larp_phone_host.dll");
+    if (!mod) {
+        return NULL;
+    }
+    larp_phone_get_waypoint_v1_fn fn =
+        (larp_phone_get_waypoint_v1_fn)GetProcAddress(mod, "larp_phone_get_waypoint_v1");
+    const LarpPhoneWaypointV1* api = fn ? fn() : NULL;
+    if (!api || api->abi_version != LARP_PHONE_WAYPOINT_ABI_VERSION ||
+        api->struct_size < sizeof(LarpPhoneWaypointV1)) {
+        return NULL;
+    }
+    return api;
+}
+
 #endif /* _WIN32 */
 
 #ifdef __cplusplus

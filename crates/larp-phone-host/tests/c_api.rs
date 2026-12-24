@@ -34,6 +34,9 @@ impl Game for Cards {
     fn is_phone_open(&self) -> bool {
         true
     }
+    fn phone_focus(&self) -> larp_native::native_phone::PhoneFocus {
+        larp_native::native_phone::PhoneFocus::Home
+    }
     fn hold_buttons(&self, _: bool) {}
     fn log(&self, _: &str) {}
 }

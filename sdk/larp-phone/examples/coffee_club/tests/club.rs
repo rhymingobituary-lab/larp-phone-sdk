@@ -64,3 +64,15 @@ fn a_record_that_cannot_be_read_is_not_written_over() {
         assert_eq!(Club::from_record(bad).record(), None);
     }
 }
+
+#[test]
+fn the_optional_waypoint_menu_supports_set_and_clear() {
+    let mut club = Club::new(0);
+    assert_eq!(club.rows().len(), 4);
+    club.enable_waypoint(true);
+    assert_eq!(club.rows()[4].title, "Navigate to meetup");
+    club.press(INPUT_UP);
+    assert_eq!(club.press(INPUT_SELECT), Some(Action::ClearDestination));
+    club.press(INPUT_UP);
+    assert_eq!(club.press(INPUT_SELECT), Some(Action::SetDestination));
+}

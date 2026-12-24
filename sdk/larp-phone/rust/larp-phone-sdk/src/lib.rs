@@ -64,6 +64,41 @@ impl MoneyStatus {
     }
 }
 
+/// What became of a destination request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum WaypointStatus {
+    Unknown = 0,
+    Pending = 1,
+    Done = 2,
+    Blocked = 3,
+    Busy = 4,
+    Refused = 5,
+}
+
+impl WaypointStatus {
+    fn from_raw(raw: u32) -> Self {
+        match raw {
+            1 => Self::Pending,
+            2 => Self::Done,
+            3 => Self::Blocked,
+            4 => Self::Busy,
+            5 => Self::Refused,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct LarpPhoneWaypointV1 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub is_available: extern "C" fn() -> u8,
+    pub set_destination: extern "C" fn(u8, f32, f32, f32) -> u32,
+    pub clear_destination: extern "C" fn(u8) -> u32,
+    pub poll_destination: extern "C" fn(u8, u32) -> u32,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct LarpPhoneRowC {
@@ -161,6 +196,7 @@ pub struct PhoneListRow {
 #[derive(Clone, Copy)]
 pub struct PhoneClient {
     api: &'static LarpPhoneApiV1,
+    waypoint: Option<&'static LarpPhoneWaypointV1>,
 }
 
 impl PhoneClient {
@@ -195,7 +231,20 @@ impl PhoneClient {
             {
                 return None;
             }
-            Some(Self { api })
+            let waypoint_symbol = unsafe { GetProcAddress(module, c"larp_phone_get_waypoint_v1".as_ptr().cast()) };
+            let waypoint = if waypoint_symbol.is_null() {
+                None
+            } else {
+                let get_waypoint: extern "C" fn() -> *const LarpPhoneWaypointV1 =
+                    unsafe { std::mem::transmute(waypoint_symbol) };
+                let ptr = get_waypoint();
+                // Inspect the two-field prefix before reading a potentially shorter table.
+                let header = unsafe { ptr.cast::<[u32; 2]>().as_ref() };
+                header.filter(|&&[version, size]| {
+                    version == 1 && size as usize >= std::mem::size_of::<LarpPhoneWaypointV1>()
+                }).map(|_| unsafe { &*ptr })
+            };
+            Some(Self { api, waypoint })
         }
         #[cfg(not(windows))]
         {
@@ -213,6 +262,30 @@ impl PhoneClient {
 
     pub fn is_app_open(&self) -> bool {
         (self.api.is_app_open)() != 0
+    }
+
+    /// Whether the optional extension is supported by the running host and game.
+    pub fn waypoint_available(&self) -> bool {
+        self.waypoint.is_some_and(|api| (api.is_available)() != 0)
+    }
+
+    /// Queues a map waypoint in world coordinates while this app is in the foreground.
+    pub fn set_destination(&self, handle: u8, [x, y, z]: [f32; 3]) -> Option<u32> {
+        let request = (self.waypoint?.set_destination)(handle, x, y, z);
+        (request != 0).then_some(request)
+    }
+
+    /// Releases your marker, restoring the previous one if your marker is still on the map.
+    pub fn clear_destination(&self, handle: u8) -> Option<u32> {
+        let request = (self.waypoint?.clear_destination)(handle);
+        (request != 0).then_some(request)
+    }
+
+    /// Result of the latest destination request for this app.
+    pub fn destination_status(&self, handle: u8, request: u32) -> WaypointStatus {
+        self.waypoint.map_or(WaypointStatus::Unknown, |api| {
+            WaypointStatus::from_raw((api.poll_destination)(handle, request))
+        })
     }
 
     /// Registers a new custom app tile on Jason/Lucia's 3D phone.

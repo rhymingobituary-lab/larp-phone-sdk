@@ -5,6 +5,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 
 use larp_native::bank::MAX_BALANCE;
+use larp_native::native::NativeError;
+use larp_native::native_phone::PhoneFocus;
+use larp_native::waypoint::Step;
+
+use crate::navigation::{WaypointLease, WaypointRequest};
+pub use crate::navigation::WaypointStatus;
 
 use crate::records::{app_folder, Records};
 pub use crate::records::{Unreadable, MAX_RECORDS, MAX_RECORD_BYTES};
@@ -62,6 +68,7 @@ pub trait Game {
     /// Draws on the phone; `false` if the phone could not take it yet.
     fn show(&self, handle: u8, screen: &Screen) -> bool;
     fn is_phone_open(&self) -> bool;
+    fn phone_focus(&self) -> PhoneFocus;
     /// While `true`, no other mod may act on the keys and pad buttons.
     fn hold_buttons(&self, hold: bool);
     /// Posts a phone notification card; `false` if the game would not.
@@ -73,6 +80,15 @@ pub trait Game {
     /// Adds `delta` to the BuckMe balance, giving the new one, or `None` if nothing moved.
     fn move_money(&self, delta: i64) -> Option<u64>;
     fn log(&self, line: &str);
+    fn waypoint_blocked(&self) -> bool {
+        true
+    }
+    fn read_waypoint(&self) -> Result<Option<[f32; 3]>, NativeError> {
+        Err(NativeError::ImageUnbound)
+    }
+    fn write_waypoint(&self, _step: Step) -> bool {
+        false
+    }
 }
 
 struct App {
@@ -90,6 +106,7 @@ struct App {
     /// The last charge or payment asked for.
     money: Option<Money>,
     next_money_ms: u64,
+    waypoint: Option<WaypointRequest>,
 }
 
 impl App {
@@ -168,6 +185,7 @@ struct State {
     balance: Option<u64>,
     last_request: u32,
     last_tick_ms: Option<u64>,
+    waypoint: Option<WaypointLease>,
 }
 
 #[derive(Default)]
@@ -185,6 +203,7 @@ impl HostService {
                 balance: None,
                 last_request: 0,
                 last_tick_ms: None,
+                waypoint: None,
             }),
             records: Mutex::new(None),
         }
@@ -218,6 +237,7 @@ impl HostService {
                 next_card_ms: 0,
                 money: None,
                 next_money_ms: 0,
+                waypoint: None,
             };
             state.apps.insert(handle, app);
         }
@@ -293,6 +313,60 @@ impl HostService {
             .map_or(MoneyStatus::Unknown, |money| money.status)
     }
 
+    /// Queues one waypoint command per foreground app for the game thread.
+    pub fn request_waypoint(&self, handle: u8, destination: Option<[f32; 3]>) -> u32 {
+        if destination.is_some_and(|point| point == [0.0; 3] || !point.iter().all(|v| v.is_finite())) {
+            return 0;
+        }
+        let mut state = self.state();
+        let State { apps, last_request, .. } = &mut *state;
+        let Some(app) = apps.get_mut(&handle) else {
+            return 0;
+        };
+        let pending = app.waypoint.as_ref().is_some_and(|r| r.status == WaypointStatus::Pending);
+        if !app.wants_open() || pending {
+            return 0;
+        }
+        *last_request = last_request.checked_add(1).unwrap_or(1);
+        app.waypoint = Some(WaypointRequest {
+            id: *last_request,
+            destination,
+            status: WaypointStatus::Pending,
+        });
+        *last_request
+    }
+
+    pub fn waypoint_status(&self, handle: u8, request: u32) -> WaypointStatus {
+        self.state()
+            .apps
+            .get(&handle)
+            .and_then(|app| app.waypoint.as_ref())
+            .filter(|waypoint| waypoint.id == request)
+            .map_or(WaypointStatus::Unknown, |waypoint| waypoint.status)
+    }
+
+    /// The game reported that there is no player. Discard UI and forget waypoint ownership.
+    pub fn suspend(&self, game: &impl Game) {
+        let mut state = self.state();
+        state.waypoint = None;
+        state.balance = None;
+        state.last_tick_ms = None;
+        let focus = game.phone_focus();
+        for (&handle, app) in &mut state.apps {
+            if focus == PhoneFocus::App(handle) || (app.open && focus == PhoneFocus::LegacyApp) {
+                game.set_app_open(handle, false);
+            }
+            app.open = false;
+            app.open_change = None;
+            app.screen = None;
+            app.drop_waiting_money(game);
+            if let Some(request) = app.waypoint.as_mut().filter(|r| r.status == WaypointStatus::Pending) {
+                request.status = WaypointStatus::Blocked;
+            }
+        }
+        game.hold_buttons(false);
+    }
+
     /// Whether the game has ticked just now, so that a press is meant for the app and not for a
     /// pause menu or a loading screen.
     pub fn game_is_running(&self, now_ms: u64) -> bool {
@@ -330,19 +404,43 @@ impl HostService {
     /// Carries out what apps have asked for. Call from a validated script tick only.
     pub fn tick(&self, game: &impl Game, now_ms: u64) {
         let mut state = self.state();
-        let State { apps, balance, last_tick_ms, .. } = &mut *state;
+        let State { apps, balance, last_tick_ms, waypoint, .. } = &mut *state;
         let stalled = last_tick_ms.replace(now_ms).is_some_and(|last| now_ms.saturating_sub(last) > STALLED_MS);
         if apps.is_empty() {
             return;
         }
         *balance = game.bank_balance();
+        if waypoint.is_some() {
+            if let Ok(on_map) = game.read_waypoint() {
+                WaypointLease::notice_replacement(waypoint, on_map);
+            }
+        }
+        let phone_open = game.is_phone_open();
+        let mut focus = game.phone_focus();
         for (&handle, app) in apps.iter_mut() {
             if stalled {
                 app.drop_waiting_money(game);
             }
             if let Some(open) = app.open_change.take() {
-                app.open = open;
-                game.set_app_open(handle, open);
+                // The bridge claims the phone as soon as Select launches a tile. If the home
+                // grid was rebuilt in the meantime, a queued open must not claim it again.
+                if !open || (phone_open && focus.owns(handle)) {
+                    game.set_app_open(handle, open);
+                    focus = game.phone_focus();
+                }
+                app.open = open && focus.owns(handle);
+            } else if !focus.owns(handle) {
+                app.open = false;
+            }
+            if !app.open {
+                app.screen = None;
+            }
+            if let Some(request) = app.waypoint.as_mut().filter(|r| r.status == WaypointStatus::Pending) {
+                request.status = if !app.open || stalled || game.waypoint_blocked() {
+                    WaypointStatus::Blocked
+                } else {
+                    WaypointLease::settle(waypoint, game, handle, request.destination)
+                };
             }
             if now_ms >= app.next_draw_ms {
                 if let Some(screen) = app.screen.take() {
@@ -364,6 +462,11 @@ impl HostService {
                 app.unsaid.pop_front();
             }
         }
-        game.hold_buttons(game.is_phone_open() && apps.values().any(|app| app.open));
+        let sdk_focused = match focus {
+            PhoneFocus::Home => false,
+            PhoneFocus::App(handle) => apps.contains_key(&handle),
+            PhoneFocus::LegacyApp => apps.values().any(|app| app.open),
+        };
+        game.hold_buttons(phone_open && sdk_focused);
     }
 }

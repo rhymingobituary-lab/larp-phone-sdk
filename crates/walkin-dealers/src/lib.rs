@@ -28,6 +28,20 @@ use crate::purchase::{BankBalance, BuyError, Delivery, DeliveryMode, Purchase};
 use crate::stands::{ObservedVehicle, StandScan};
 use crate::ui::{Language, UiState};
 
+/// World showroom controls are suspended while the phone is up. The dealership's own
+/// phone catalog can still use input through its usual focus arbiter.
+pub fn showroom_input(
+    input: InputSnapshot,
+    phone_open: bool,
+    opened_from_phone: bool,
+) -> InputSnapshot {
+    if phone_open && !opened_from_phone {
+        InputSnapshot::empty()
+    } else {
+        input
+    }
+}
+
 /// Complete state of the standalone walk-in dealerships mod.
 pub struct DealersMod {
     pub catalog: DealerCatalog,
@@ -892,7 +906,8 @@ mod win_entry {
 
         let mut just_launched = false;
         if let Some(np) = rt.native_phone {
-            if st.opened_from_phone && st.mod_state.is_catalog_open() && !np.is_phone_open() {
+            let dealer_tag = larp_native::native_phone::namespace_to_tag(ModNamespace::WalkInDealers);
+            if st.opened_from_phone && st.mod_state.is_catalog_open() && !np.focus().owns(dealer_tag) {
                 st.mod_state.catalog_open_at = None;
                 st.opened_from_phone = false;
                 st.arbiter.release_focus(ModNamespace::WalkInDealers);
@@ -934,6 +949,13 @@ mod win_entry {
                 }
             }
         }
+        // The same physical press can reach the phone and this independent input tracker.
+        // Leave the tracker running so a held confirm cannot turn into a purchase on dismissal.
+        input = showroom_input(
+            input,
+            rt.native_phone.is_some_and(|phone| phone.is_phone_open()),
+            st.opened_from_phone,
+        );
         let save_id = SaveIdentity { slot: 1, generation: 1 };
         let bank_ref = rt.bank;
 

@@ -3,7 +3,7 @@
 
 use crate::gps::set_player_waypoint;
 use crate::image::GameImage;
-use crate::native::{NativeRegistry, NativeSpec, NativeValue, ReturnKind};
+use crate::native::{hashes, NativeError, NativeRegistry, NativeSpec, NativeValue, ReturnKind, DEALERSHIP_SLICE_NATIVES};
 use crate::tick::GameContext;
 
 const IS_WAYPOINT_ACTIVE: u64 = 0x3954_A11B_DFD4_E440;
@@ -40,7 +40,7 @@ const SPECS: &[NativeSpec] = &[
 /// The game may move a waypoint a little, such as onto a road.
 const SAME_PLACE_M: f32 = 8.0;
 
-fn is_same(a: [f32; 3], b: [f32; 3]) -> bool {
+pub fn waypoint_matches(a: [f32; 3], b: [f32; 3]) -> bool {
     (a[0] - b[0]).hypot(a[1] - b[1]) <= SAME_PLACE_M
 }
 
@@ -86,7 +86,7 @@ impl LentWaypoint {
             self.players = on_map;
         }
         if let (Some(jobs), Some(at)) = (self.jobs, on_map) {
-            if is_same(jobs, at) {
+            if waypoint_matches(jobs, at) {
                 self.is_there = true;
             } else if self.is_there {
                 // The player has set one of their own since: it stays until the next marker.
@@ -94,7 +94,7 @@ impl LentWaypoint {
                 self.is_there = false;
             }
         }
-        let is_jobs = on_map.is_some_and(|at| self.jobs.is_some_and(|jobs| is_same(jobs, at)));
+        let is_jobs = on_map.is_some_and(|at| self.jobs.is_some_and(|jobs| waypoint_matches(jobs, at)));
         if !on_job {
             let players = self.players;
             *self = Self::default();
@@ -151,13 +151,35 @@ impl LiveWaypoint {
         NativeRegistry::bind_from_image(image, SPECS).ok().map(Self)
     }
 
-    pub fn on_map(&self, ctx: GameContext) -> Option<[f32; 3]> {
-        if ctx.call(&self.0, IS_WAYPOINT_ACTIVE, &[]) != Ok(NativeValue::Bool(true)) {
-            return None;
+    /// Verify both the read/clear natives and the setter for callers that do not bind the full catalog.
+    pub fn bind_navigation(image: &GameImage) -> Option<Self> {
+        let setter = DEALERSHIP_SLICE_NATIVES.iter().find(|spec| spec.hash == hashes::SET_NEW_WAYPOINT_AT_COORD)?;
+        let mut specs = SPECS.to_vec();
+        specs.push(*setter);
+        NativeRegistry::bind_from_image(image, &specs).ok().map(Self)
+    }
+
+    /// A missing marker is different from a failed read, particularly when replacing a marker.
+    pub fn read(&self, ctx: GameContext) -> Result<Option<[f32; 3]>, NativeError> {
+        match ctx.call(&self.0, IS_WAYPOINT_ACTIVE, &[])? {
+            NativeValue::Bool(false) => return Ok(None),
+            NativeValue::Bool(true) => {}
+            _ => return Err(NativeError::HandlerFaulted),
         }
-        match ctx.call(&self.0, GET_ACTIVE_WAYPOINT_COORDS, &[]) {
-            Ok(NativeValue::Vec3(at)) if at != [0.0; 3] && at.iter().all(|v| v.is_finite()) => Some(at),
-            _ => None,
+        match ctx.call(&self.0, GET_ACTIVE_WAYPOINT_COORDS, &[])? {
+            NativeValue::Vec3(at) if at != [0.0; 3] && at.iter().all(|v| v.is_finite()) => Ok(Some(at)),
+            _ => Err(NativeError::HandlerFaulted),
+        }
+    }
+
+    pub fn on_map(&self, ctx: GameContext) -> Option<[f32; 3]> {
+        self.read(ctx).ok().flatten()
+    }
+
+    pub fn apply_navigation(&self, ctx: GameContext, step: Step) -> bool {
+        match step {
+            Step::Set(at) => set_player_waypoint(ctx, &self.0, at),
+            Step::Clear => ctx.call(&self.0, SET_WAYPOINT_OFF, &[]).is_ok(),
         }
     }
 

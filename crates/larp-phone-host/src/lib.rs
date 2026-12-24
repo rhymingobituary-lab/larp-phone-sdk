@@ -21,6 +21,7 @@ use std::ffi::{c_char, CStr};
 use larp_native::native_phone::{LarpPhoneListC, LarpPhoneSplashC};
 use larp_native::phone_ui::{PHONE_H, PHONE_W};
 
+mod navigation;
 pub mod records;
 pub mod screen;
 pub mod service;
@@ -129,21 +130,70 @@ pub extern "C" fn larp_phone_get_api_v1() -> *const LarpPhoneApiV1 {
     &HOST_API_V1 as *const LarpPhoneApiV1
 }
 
+/// Optional waypoint extension. Its table and version are independent of the v1 phone ABI.
+#[repr(C)]
+pub struct LarpPhoneWaypointV1 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub is_available: extern "C" fn() -> u8,
+    pub set_destination: extern "C" fn(u8, f32, f32, f32) -> u32,
+    pub clear_destination: extern "C" fn(u8) -> u32,
+    pub poll_destination: extern "C" fn(u8, u32) -> u32,
+}
+
+static WAYPOINT_API_V1: LarpPhoneWaypointV1 = LarpPhoneWaypointV1 {
+    abi_version: 1,
+    struct_size: std::mem::size_of::<LarpPhoneWaypointV1>() as u32,
+    is_available: abi_waypoint_available,
+    set_destination: abi_set_destination,
+    clear_destination: abi_clear_destination,
+    poll_destination: abi_poll_destination,
+};
+
+#[no_mangle]
+pub extern "C" fn larp_phone_get_waypoint_v1() -> *const LarpPhoneWaypointV1 {
+    &WAYPOINT_API_V1
+}
+
+extern "C" fn abi_waypoint_available() -> u8 {
+    u8::from(win_host::waypoint_available())
+}
+
+extern "C" fn abi_set_destination(handle: u8, x: f32, y: f32, z: f32) -> u32 {
+    request_destination(handle, Some([x, y, z]))
+}
+
+extern "C" fn abi_clear_destination(handle: u8) -> u32 {
+    request_destination(handle, None)
+}
+
+fn request_destination(handle: u8, destination: Option<[f32; 3]>) -> u32 {
+    if !win_host::waypoint_available() || !SERVICE.game_is_running(win_host::now_ms()) {
+        return 0;
+    }
+    SERVICE.request_waypoint(handle, destination)
+}
+
+extern "C" fn abi_poll_destination(handle: u8, request: u32) -> u32 {
+    SERVICE.waypoint_status(handle, request) as u32
+}
+
 #[cfg(windows)]
 mod win_host {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{atomic::Ordering, Mutex, OnceLock};
     use std::time::Instant;
 
     use larp_native::bank::LiveBank;
     use larp_native::image::GameImage;
     use larp_native::input::{namespace_to_tag, sample_live_key_mask, InputTracker, KeyCode};
     use larp_native::log::ModLogger;
-    use larp_native::native::{hashes, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
-    use larp_native::native_phone::SharedNativePhone;
+    use larp_native::native::{hashes, NativeError, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
+    use larp_native::native_phone::{PhoneFocus, SharedNativePhone};
     use larp_native::notify::LiveNotifier;
     use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
     use larp_native::ui::ModNamespace;
+    use larp_native::waypoint::{LiveWaypoint, Step};
 
     use super::service::{Game, Screen};
 
@@ -152,11 +202,12 @@ mod win_host {
 
     pub(super) struct HostRuntime {
         pub(super) phone: &'static SharedNativePhone,
-        /// Each of these is `None` if the game does not match what it was verified against.
-        registry: Option<NativeRegistry>,
+        registry: NativeRegistry,
+        /// Optional features may be absent if their game bindings cannot be verified.
         bank: Option<LiveBank>,
         notifier: Option<LiveNotifier>,
         story: Option<LiveStory>,
+        waypoint: Option<(LiveWaypoint, NativeRegistry)>,
         logger: ModLogger,
         started: Instant,
         tracker: Mutex<InputTracker>,
@@ -169,7 +220,13 @@ mod win_host {
     static HOST_RT: OnceLock<HostRuntime> = OnceLock::new();
 
     pub(super) fn active_phone() -> Option<&'static SharedNativePhone> {
-        HOST_RT.get().map(|rt| rt.phone)
+        let rt = HOST_RT.get()?;
+        let hub = rt._tick.hub()?;
+        (!hub.failed_open.load(Ordering::Acquire)).then_some(rt.phone)
+    }
+
+    pub(super) fn waypoint_available() -> bool {
+        active_phone().is_some() && HOST_RT.get().is_some_and(|rt| rt.waypoint.is_some() && rt.story.is_some())
     }
 
     pub(super) fn log(line: &str) {
@@ -191,7 +248,14 @@ mod win_host {
 
     impl LiveGame<'_> {
         fn ask(&self, native: u64, args: &[NativeValue]) -> Option<NativeValue> {
-            self.ctx.call(self.rt.registry.as_ref()?, native, args).ok()
+            self.ctx.call(&self.rt.registry, native, args).ok()
+        }
+
+        fn world_actions_blocked(&self) -> bool {
+            let player = [NativeValue::Int(0)];
+            self.rt.story.is_none_or(|story| story.mission_active())
+                || self.ask(hashes::IS_PLAYER_PLAYING, &player) != Some(NativeValue::Bool(true))
+                || self.ask(hashes::IS_PLAYER_DEAD, &player) != Some(NativeValue::Bool(false))
         }
 
         /// Whether there is a player character, as there is not in menus and while loading.
@@ -226,6 +290,10 @@ mod win_host {
             self.rt.phone.is_phone_open()
         }
 
+        fn phone_focus(&self) -> PhoneFocus {
+            self.rt.phone.focus()
+        }
+
         fn hold_buttons(&self, hold: bool) {
             let Some(hub) = self.ctx.hub() else {
                 return;
@@ -249,14 +317,23 @@ mod win_host {
 
         /// Also blocked when it cannot be told, or when no card could say what happened.
         fn money_blocked(&self) -> bool {
-            let player = [NativeValue::Int(0)];
-            let mission = self.rt.story.is_none_or(|story| story.mission_active());
-            let playing = self.ask(hashes::IS_PLAYER_PLAYING, &player);
-            let dead = self.ask(hashes::IS_PLAYER_DEAD, &player);
-            mission
-                || self.rt.notifier.is_none()
-                || !matches!(playing, Some(NativeValue::Bool(true)))
-                || !matches!(dead, Some(NativeValue::Bool(false)))
+            self.rt.notifier.is_none() || self.world_actions_blocked()
+        }
+
+        fn waypoint_blocked(&self) -> bool {
+            self.world_actions_blocked()
+                || self.rt.waypoint.as_ref().is_none_or(|(_, controls)| {
+                    self.ctx.call(controls, hashes::IS_PLAYER_CONTROL_ON, &[NativeValue::Int(0)])
+                        != Ok(NativeValue::Bool(true))
+                })
+        }
+
+        fn read_waypoint(&self) -> Result<Option<[f32; 3]>, NativeError> {
+            self.rt.waypoint.as_ref().ok_or(NativeError::ImageUnbound)?.0.read(self.ctx)
+        }
+
+        fn write_waypoint(&self, step: Step) -> bool {
+            self.rt.waypoint.as_ref().is_some_and(|(map, _)| map.apply_navigation(self.ctx, step))
         }
 
         fn bank_balance(&self) -> Option<u64> {
@@ -281,6 +358,7 @@ mod win_host {
         // In menus and while loading there is nothing to draw on, and the game is left alone.
         let game = LiveGame { rt, ctx };
         if !game.has_player() {
+            super::service().suspend(&game);
             return;
         }
         let (up_held, down_held) = if let Ok(mut tr) = rt.tracker.try_lock() {
@@ -313,17 +391,37 @@ mod win_host {
             logger.warn("the phone could not be hooked; remaining inactive");
             return;
         };
-        let registry = NativeRegistry::bind_from_image(&image, DEALERSHIP_SLICE_NATIVES).ok();
+        if !phone.hooks_ready() {
+            logger.warn(&format!("required phone hooks unavailable: {}", phone.status_summary()));
+            return;
+        }
+        const PLAYER_NATIVES: [u64; 3] =
+            [hashes::PLAYER_PED_ID, hashes::IS_PLAYER_PLAYING, hashes::IS_PLAYER_DEAD];
+        let player_specs: Vec<_> = DEALERSHIP_SLICE_NATIVES.iter().copied()
+            .filter(|spec| PLAYER_NATIVES.contains(&spec.hash))
+            .collect();
+        let Some(registry) = (player_specs.len() == PLAYER_NATIVES.len())
+            .then(|| NativeRegistry::bind_from_image(&image, &player_specs).ok())
+            .flatten()
+        else {
+            logger.warn("required player natives unavailable; remaining inactive");
+            return;
+        };
         let bank = LiveBank::bind(&image);
         let notifier = LiveNotifier::bind(&image);
         let story = LiveStory::bind(&image);
+        let waypoint = LiveWaypoint::bind_navigation(&image).zip(
+            DEALERSHIP_SLICE_NATIVES.iter()
+                .find(|spec| spec.hash == hashes::IS_PLAYER_CONTROL_ON)
+                .and_then(|spec| NativeRegistry::bind_from_image(&image, std::slice::from_ref(spec)).ok()),
+        );
         logger.info(&format!(
-            "host ready on {}: natives_ok={} bank_ok={} notify_ok={} story_ok={} phone=[{}]",
+            "host ready on {}: bank_ok={} notify_ok={} story_ok={} waypoint_ok={} phone=[{}]",
             image.module_name(),
-            registry.is_some(),
             bank.is_some(),
             notifier.is_some(),
             story.is_some(),
+            waypoint.is_some(),
             phone.status_summary()
         ));
         super::service().keep_records_in(
@@ -340,6 +438,7 @@ mod win_host {
             bank,
             notifier,
             story,
+            waypoint,
             logger,
             started: Instant::now(),
             tracker: Mutex::new(InputTracker::new()),
@@ -355,6 +454,8 @@ mod win_host {
     pub(super) fn active_phone() -> Option<&'static SharedNativePhone> {
         None
     }
+
+    pub(super) fn waypoint_available() -> bool { false }
 
     pub(super) fn log(_line: &str) {}
 

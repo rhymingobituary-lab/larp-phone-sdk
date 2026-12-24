@@ -70,6 +70,33 @@ Rust names them `post_card`, `bank_balance`, `charge`, `pay`, `money_status`, `s
 
 Drawing calls, cards and money are carried out on the game's own thread by the host, so you may call from any thread. A successful drawing call means the screen was taken, not that it is on the glass yet.
 
+## Waypoint extension
+
+The optional `larp_phone_get_waypoint_v1` export has its own version and function table. Older phone
+hosts can still run apps using the original v1 functions. Show navigation actions only when the
+extension is present and available.
+
+```c
+const LarpPhoneWaypointV1* map = larp_phone_try_load_waypoint();
+if (map && map->is_available()) {
+    uint32_t request = map->set_destination(app, -596.4f, 654.2f, 3.3f);
+    /* Keep a nonzero request and poll map->poll_destination(app, request) on later ticks. */
+}
+```
+
+Rust provides `waypoint_available`, `set_destination(app, [x, y, z])`,
+`clear_destination(app)` and `destination_status(app, request)`.
+
+- Make either request from the foreground app while the player is in control in free roam. Commands
+  run on the game thread. The request number only means the host queued it.
+- A destination persists after the app closes. Clearing restores the previous marker while the
+  app's marker is still present. Moving or removing the marker on the game map hands control back
+  to the player. Apps cannot clear each other's destinations.
+- Poll until the request finishes. `Done` means the command ran or the map already matched the request.
+  `Blocked` means the game or app state changed, `Busy` means another SDK app has the marker, and
+  `Refused` means the host could not read or update the marker.
+- Coffee Club demonstrates both calls with a meetup at Pizza Pete in Crosstown.
+
 ## Canvas & Safe Zone Notes (`512 × 1024`)
 
 - The 3D phone glass renders through Noesis `MV_Phone`'s `IMG_Wallpaper` (`home + 0x50`) pass using double-buffered `TxdStore` dictionaries while temporarily hiding the app icons (`home + 0x28`) and hover pill (`home + 0x90`).
