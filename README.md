@@ -131,7 +131,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 | `larp_rent_businesses.dll` | **BuckMe Foreclosures** | 511 shop map pins with the Rent Mod v1.0 catalog, daily BuckMe rent, phone app (`Mine`/`Nearby`/`For Sale`/`Settings`) | [Rent Mod](https://github.com/extralifemike/gta6-rent-mod) by **extralifemike** |
 | `larp_homes.dll` | **Homestead** | Phone app that opens the Homestead mod's own menu. **Homestead must be installed separately**; without it the app only tells you so. Needs the default keyboard controls. | [Homestead](https://git.gtahub.st/seven/homestead) by **svnvs / seven** |
 | `larp_walkin_dealers.dll` | **Leonida Super Autos** | Cars and motorcycles from 6 Leonida showrooms (walk in, or order by phone), boats and aircraft, and a garage that delivers what you own for free | [ViceDealerships](https://gta6-mods.fr/en/vicedealerships-buy-cars-at-dealerships-in-world-story-save/) |
-| `larp_police_response.dll` | *(Automatic)* | Holds police back (360s by default) when a free-roam crime starts among known gang members; never during missions or from 4 wanted stars up | [Police Response Time](https://github.com/viper-mods/mod-police-response-time) by **viper-mods** (GPL-3.0+) |
+| `larp_police_response.dll` | *(Automatic)* | Holds police back for 6 minutes when a free-roam crime starts among known gang members; never during missions or from 4 wanted stars up | [Police Response Time](https://github.com/viper-mods/mod-police-response-time) by **viper-mods** (GPL-3.0+) |
 | `larp_h4x0rsrus.dll` | **H4x0rsRus** *(Optional)* | Black-and-green `>_` terminal sandbox app: **Banks** (*"H4ck the banks!"* `+$10k/$50k/$100k/$1M` to BuckMe Bank only), **HAARP** (*"H4ck the planet!"* weather control), **Police** (*"H4ck the Police!"* clear / Never Wanted) | Original (`rhymingobituary-lab`) |
 
 **Needs LarpCity:** built and tested against LarpCity `1.4-rc.2` and `1.4-rc.3`, with GTA VI `1.0.2.1`. It may be compatible with other Larp forks.
@@ -149,13 +149,40 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Other people's phone apps:** a mod that uses `larp_phone_host.dll` can charge your BuckMe account at any time, open on the phone or not. You get a card naming the app each time, but only install apps you trust.
 
-> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and mail jobs, buying a business and collecting its daily rent work too. The truck job's trailer and its load, being paid for a truck delivery, the garage remembering how you left a vehicle, app waypoints and car delivery are new or untested in game. The police delay has not been seen to hold anyone back in our logs so far. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+> **Alpha:** expect rough edges, and back up your saves. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves. See [what has been tested](#what-has-been-tested) for what works in game and what still has to be tried.
 
-> **Showroom controls:** This build suspends walk-in showroom controls while the phone is up. Update `larp_walkin_dealers.dll` to get this change.
+> **Showroom controls:** walk-in showroom controls are off while the phone is up, so that a press in an app does not buy the car next to you.
 
 > **Homestead is not included.** It is a separate mod by **svnvs / seven**: get `homestead.dll` and its `Homestead` folder from the [Homestead releases page](https://git.gtahub.st/seven/homestead/releases). Only `larp_homes.dll` needs it: that adds a Homestead app to the phone, which opens Homestead's menu but does nothing without Homestead itself. With our phone mods in place Homestead's own phone app may not show up, so use this one, or pause in free roam and press **H**. Our testing in game was done with Homestead `0.2.0-rc.25` installed alongside. The other mods don't depend on it, but they have not been tested on their own lately, so if something goes wrong please say whether you have it.
 
 > **Windows and Linux:** these are ordinary Windows x64 DLLs that need nothing installed besides LarpCity. So far they have only been played on Linux, through Proton. The phone apps use Windows fonts, so their text looks different there from these screenshots. They are expected to work on Windows as well, but nobody has confirmed that yet: please open an issue with what you find, and the `.log` files from `%LOCALAPPDATA%\larp\sandbox-logs`.
+
+### What has been tested
+
+On GTA VI `1.0.2.1` with LarpCity on Linux, mostly around Port Gellhorn.
+
+**Works in game**
+
+- The phone, BuckMe balance and payments, map blips and vehicle spawning
+- Taxi, food and mail jobs, buying a business and collecting its daily rent
+- **Truck driver:** the hitched trailer with a loaded flatbed, unhitching with the game's own control, and getting paid
+- **Clear wanted level:** solid and hollow stars, and what the police know of your clothes, face and vehicle
+- **Police delay:** no police for 6 minutes at a gang hideout, and they come after that
+
+**Implemented, testing outstanding**
+
+- **Shipping container** as the truck's load, and unhitching with **E** or **D-pad Right**
+- **My Garage** remembering how you left a vehicle. Whether paint is kept is not known yet
+- **Car delivery** job
+- **App waypoints:** Coffee Club's **Navigate to meetup**, and your own marker coming back after it
+- **Never wanted**, which was rewritten for this version
+- **Showroom controls** being off while the phone is up
+
+**Known issues**
+
+- The truck can appear slightly sunk into the road, and then pops up out of it.
+- Leonida Super Autos sometimes opens with an empty screen. Go back and open it again.
+- The police delay is 6 minutes everywhere, also for a fight in the street. Limiting it to hideouts, with shorter waits for small ones, is planned.
 
 ### Lüser
 
@@ -175,6 +202,12 @@ The truck waits with a trailer already hitched, carrying a load on a flatbed or 
 ### My Garage
 
 Get out of a vehicle that **Leonida Super Autos** delivered to you, and its parts are remembered and fitted again the next time it is delivered. Parts you had taken off come back. A vehicle that was out in the world when you loaded a save is not followed until it has been delivered again.
+
+### Police delay
+
+Start trouble with at least two known gang members around, and no officers are sent for 6 minutes of play. The crime is still reported: you get your stars, the search area shows on the map and you may hear it on the radio. Officers who were around already are not held back. After the 6 minutes police come as usual, if the case is still open.
+
+`gang_spots` in `%LOCALAPPDATA%\larp\police-response.conf` is the time in seconds, or `vanilla` for no delay. It is read when the game starts.
 
 ### BuckMe Foreclosures
 
