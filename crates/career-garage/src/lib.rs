@@ -119,6 +119,8 @@ mod win_entry {
     const TRAILER_HALF_LENGTH_M: f32 = 7.0;
     const HITCH_GAP_M: f32 = 0.5;
     const TRUCK_FORWARD_M: f32 = 7.5;
+    /// How far from its destination a trailer still gets its load.
+    const LOAD_BEFORE_M: f32 = 300.0;
     /// How long to look for that much room before the truck comes by itself.
     const RIG_ROOM_MS: i32 = 30_000;
     /// The models `trailers` and `freighttrailer`: the first that the game has is used.
@@ -237,9 +239,8 @@ mod win_entry {
         deadline_ms: Option<i32>,
         /// The truck it was made for.
         truck: Option<EntityHandle>,
-        /// What goes on it, and how many sets of props it had before that.
+        /// What goes on it.
         load: Option<crate::load::Load>,
-        sets_before: usize,
     }
 
     impl HaulRun {
@@ -329,8 +330,8 @@ mod win_entry {
         venue_stage: Option<VenuePickupStage>,
         food: Option<FoodRun>,
         haul: Option<HaulRun>,
-        /// How many trailers have had their load, for the next kind.
-        loads_done: u32,
+        /// How many trailers were delivered, which decides what the next one carries.
+        trailers_delivered: u32,
         /// The marker once it was moved to a road, and when to look for one next.
         roadside_marker: Option<RoadMarker>,
         next_road_look_ms: i32,
@@ -650,42 +651,37 @@ mod win_entry {
         ctx: GameContext,
         rt: &LiveRuntime,
         haul: &mut HaulRun,
-        loads_done: &mut u32,
+        trailers_delivered: u32,
         trailer: EntityHandle,
-        has_stopped: bool,
+        can_load: bool,
         now_ms: i32,
     ) {
         use crate::load::{Load, Order, Seen};
         let Some(sets) = rt.prop_sets.as_ref() else {
             return;
         };
-        let load = haul.load.get_or_insert_with(|| Load::for_job(*loads_done, now_ms.unsigned_abs()));
+        let load = haul.load.get_or_insert_with(|| Load::for_job(trailers_delivered, now_ms.unsigned_abs()));
         let Some(set) = load.wanted().map(|cargo| name_hash(&cargo.name())) else {
             return;
         };
         let is_known = sets.request(ctx, set);
-        let count = sets.count_on(ctx, trailer);
+        let sets_on = sets.count_on(ctx, trailer);
         let seen = Seen {
             now_ms,
             is_known,
             is_ready: is_known && sets.is_loaded(ctx, set),
-            is_on: count > haul.sets_before,
-            has_stopped,
+            sets_on,
+            can_load,
         };
         match load.step(&seen) {
             Some(Order::Put(cargo)) => {
-                haul.sets_before = count;
-                rt.logger.info(&format!("trailer load: putting on {} ({set:#010x}), {count} sets before", cargo.name()));
+                rt.logger.info(&format!("trailer load: putting on {} ({set:#010x}), {sets_on} sets before", cargo.name()));
                 sets.put_on(ctx, trailer, set);
             }
             Some(Order::On(cargo)) => {
-                *loads_done += 1;
-                rt.logger.info(&format!("trailer load: {} is on, {count} sets now", cargo.name()));
+                rt.logger.info(&format!("trailer load: {} is on, {sets_on} sets now", cargo.name()));
             }
-            Some(Order::LeaveEmpty) => {
-                *loads_done += 1;
-                rt.logger.warn("trailer load: none could be put on, so it stays empty");
-            }
+            Some(Order::LeaveEmpty) => rt.logger.warn("trailer load: none could be put on, so it stays empty"),
             None => {
                 if load.wanted().is_some_and(|next| name_hash(&next.name()) != set) {
                     rt.logger.info(&format!("trailer load: {set:#010x} did not work out: {seen:?}"));
@@ -819,7 +815,8 @@ mod win_entry {
                 }
                 post_note_from(rt, &title, messages::TRAILER_ON);
             }
-            Some(Order::Delivered) | None => {}
+            Some(Order::Delivered) => st.trailers_delivered += 1,
+            None => {}
             Some(Order::GoWithout) => {
                 st.pending_releases.extend(haul.release());
                 // On the way already: the job is now to get there.
@@ -839,7 +836,9 @@ mod win_entry {
             }
         }
         if let Some(trailer) = trailer.filter(|_| haul.rules.is_hitched()) {
-            load_trailer(ctx, rt, &mut haul, &mut st.loads_done, trailer, has_stopped, now_ms);
+            // Nothing is to appear on it right where it is delivered.
+            let can_load = has_stopped && seen.to_target_m.is_none_or(|away| away > LOAD_BEFORE_M);
+            load_trailer(ctx, rt, &mut haul, st.trailers_delivered, trailer, can_load, now_ms);
         }
         st.haul = Some(haul);
     }
@@ -2462,7 +2461,7 @@ mod win_entry {
                 venue_stage: None,
                 food: None,
                 haul: None,
-                loads_done: 0,
+                trailers_delivered: 0,
                 roadside_marker: None,
                 next_road_look_ms: 0,
                 ride: None,

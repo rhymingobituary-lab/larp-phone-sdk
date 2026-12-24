@@ -1,8 +1,7 @@
 use larp_career_garage::load::{Cargo, Kind, Load, Order, Seen};
-use larp_native::prop_set::name_hash;
 
 fn waiting(now_ms: i32) -> Seen {
-    Seen { now_ms, is_known: true, is_ready: false, is_on: false, has_stopped: true }
+    Seen { now_ms, is_known: true, is_ready: false, sets_on: 0, can_load: true }
 }
 
 fn flatbed(number: u32) -> Cargo {
@@ -27,17 +26,17 @@ fn a_load_goes_on_once_the_game_has_it() {
     assert_eq!(load.step(&waiting(0)), None);
     assert_eq!(load.step(&Seen { is_ready: true, ..waiting(500) }), Some(Order::Put(flatbed(4))));
     assert_eq!(load.step(&Seen { is_ready: true, ..waiting(520) }), None, "only put on once");
-    assert_eq!(load.step(&Seen { is_on: true, ..waiting(900) }), Some(Order::On(flatbed(4))));
+    assert_eq!(load.step(&Seen { sets_on: 1, ..waiting(900) }), Some(Order::On(flatbed(4))));
     assert_eq!(load.wanted(), None, "nothing more to ask the game");
-    assert_eq!(load.step(&Seen { is_on: true, ..waiting(920) }), None);
+    assert_eq!(load.step(&Seen { sets_on: 1, ..waiting(920) }), None);
 }
 
 #[test]
-fn a_load_is_never_put_on_a_trailer_that_moves() {
+fn a_load_is_put_on_only_while_it_can_be() {
     let mut load = Load::for_job(0, 0);
-    let moving = Seen { is_ready: true, has_stopped: false, ..waiting(0) };
+    let moving = Seen { is_ready: true, can_load: false, ..waiting(0) };
     assert_eq!(load.step(&moving), None);
-    assert_eq!(load.step(&Seen { has_stopped: true, now_ms: 50, ..moving }), Some(Order::Put(flatbed(1))));
+    assert_eq!(load.step(&Seen { can_load: true, now_ms: 50, ..moving }), Some(Order::Put(flatbed(1))));
 }
 
 #[test]
@@ -100,6 +99,24 @@ fn loads_have_the_names_the_game_gives_them() {
     assert_eq!(flatbed(1).name(), "veh_ps_trailers_amb_ext_cargo01");
     assert_eq!(flatbed(25).name(), "veh_ps_trailers_amb_ext_cargo25");
     assert_eq!(container(30).name(), "veh_ps_trailers_container_amb_ext_cargo30");
-    // Known from the game's own scripts.
-    assert_eq!(name_hash("Mammatus_mis_bank_heist_weapons_explosives_preset2"), 0x3B7F_2B61);
+}
+
+#[test]
+fn one_that_shows_late_still_counts_for_the_one_that_takes_its_place() {
+    let mut load = Load::for_job(1, 0);
+    let ready = |now_ms, sets_on| Seen { is_ready: true, sets_on, ..waiting(now_ms) };
+    assert_eq!(load.step(&ready(0, 2)), Some(Order::Put(container(1))), "two sets of its own");
+    assert_eq!(load.step(&ready(5_000, 2)), None);
+    // The first shows by now, and the game keeps one set at most from scripts.
+    assert_eq!(load.step(&ready(6_000, 3)), Some(Order::Put(container(2))));
+    assert_eq!(load.step(&ready(6_020, 3)), Some(Order::On(container(2))));
+}
+
+#[test]
+fn one_that_was_ready_all_along_is_not_dropped_for_the_wait() {
+    let mut load = Load::for_job(0, 0);
+    load.step(&waiting(0));
+    load.step(&Seen { is_ready: true, can_load: false, ..waiting(60_000) });
+    load.step(&waiting(60_020));
+    assert_eq!(load.wanted(), Some(flatbed(1)));
 }

@@ -59,19 +59,7 @@ const KNOWN_LINES: &[&str] = &[
     "LET_ME_OUT", "WATCH_OUT", "LOOK_OUT", "WATCH_THE_ROAD",
 ];
 
-/// The hash the game makes of a name.
-fn hash(name: &str) -> u32 {
-    let mut hash = name.bytes().fold(0u32, |hash, byte| {
-        let hash = hash.wrapping_add(u32::from(byte.to_ascii_lowercase()));
-        let hash = hash.wrapping_add(hash << 10);
-        hash ^ (hash >> 6)
-    });
-    hash = hash.wrapping_add(hash << 3);
-    hash ^= hash >> 11;
-    hash.wrapping_add(hash << 15)
-}
-
 /// What the line with this hash is called, if it is one of the known ones.
 pub fn line_name(line: u32) -> Option<&'static str> {
-    KNOWN_LINES.iter().copied().find(|name| hash(name) == line)
+    KNOWN_LINES.iter().copied().find(|name| larp_native::prop_set::name_hash(name) == line)
 }

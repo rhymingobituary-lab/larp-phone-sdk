@@ -96,3 +96,14 @@ impl LivePropSets {
         (0..SLOTS).filter(is_used).count()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_hashed_as_the_game_does() {
+        // Known from the game's own scripts.
+        assert_eq!(name_hash("Mammatus_mis_bank_heist_weapons_explosives_preset2"), 0x3B7F_2B61);
+    }
+}
