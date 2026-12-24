@@ -4,6 +4,7 @@
 
 pub mod catalog;
 pub mod garage;
+pub mod look;
 pub mod map;
 pub mod purchase;
 pub mod stands;
@@ -381,13 +382,15 @@ mod win_entry {
     use std::sync::{Mutex, OnceLock};
 
     use super::*;
+    use crate::look::SeatChange;
     use larp_native::bank::LiveBank;
     use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker};
     use larp_native::log::ModLogger;
-    use larp_native::native::{hashes, NativeValue};
+    use larp_native::native::{hashes, EntityHandle, NativeValue};
     use larp_native::native_phone::SharedNativePhone;
     use larp_native::notify::LiveNotifier;
     use larp_native::parking::{self, VehiclePlacement};
+    use larp_native::parts::{LiveParts, PartsChange};
     use larp_native::phone_ui::glass_renderer::PhoneGlassRenderer;
     use larp_native::phone_ui::PhoneScreenSnapshot;
     use larp_native::save::SidecarStore;
@@ -403,6 +406,7 @@ mod win_entry {
     const SPAWN_TIMEOUT_MS: i32 = 45_000;
     const DELIVERY_STAGE_RADIUS_M: f32 = 95.0;
     const PARKING_LOOK_EVERY_MS: i32 = 500;
+    const DEV_LOG: bool = cfg!(feature = "dev-log");
 
     struct PendingVehicleSpawn {
         model_hash: u64,
@@ -574,11 +578,16 @@ mod win_entry {
         pending_delivery_blip: Option<[f32; 3]>,
         pending_remove_blips: Vec<i32>,
         store: SidecarStore,
+        seat: crate::look::Seat,
+        /// The parts of the owned vehicle the player got in, if they could be read.
+        parts_before: Option<Vec<u32>>,
     }
 
     struct LiveRuntime {
         registry: NativeRegistry,
         parking: Option<parking::Parking>,
+        /// Bound for development logging only.
+        parts: Option<LiveParts>,
         bank: Option<LiveBank>,
         notifier: Option<LiveNotifier>,
         spawner: Option<LiveVehicleSpawner>,
@@ -594,6 +603,39 @@ mod win_entry {
     unsafe impl Send for LiveRuntime {}
 
     static LIVE_RUNTIME: OnceLock<LiveRuntime> = OnceLock::new();
+
+    /// Logs the parts of an owned vehicle as the player gets in, and what changed as they get out.
+    fn log_parts(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, ped: EntityHandle) {
+        let Some(parts) = rt.parts.as_ref().filter(|_| ctx.has_script_handler()) else {
+            return;
+        };
+        let args = [NativeValue::Handle(ped), NativeValue::Bool(false)];
+        let Ok(NativeValue::Handle(vehicle)) = ctx.call(&rt.registry, hashes::GET_VEHICLE_PED_IS_IN, &args) else {
+            return;
+        };
+        for change in st.seat.step(Some(vehicle).filter(|vehicle| vehicle.is_valid())) {
+            let (SeatChange::GotIn(vehicle) | SeatChange::GotOut(vehicle)) = change;
+            let cars = st.mod_state.fleet.cars();
+            let Some(car) = cars.iter().find(|car| is_live_vehicle(ctx, &rt.registry, vehicle, car.model_hash)) else {
+                continue;
+            };
+            let now = parts.on(ctx, vehicle);
+            match (change, st.parts_before.take(), &now) {
+                (_, _, None) => rt.logger.info(&format!("parts of {} could not be read", car.display_name)),
+                (SeatChange::GotOut(_), Some(before), Some(now)) => {
+                    let change = PartsChange::between(&before, now);
+                    rt.logger.info(&format!(
+                        "got out of {}: {} parts, fitted {:08x?}, taken off {:08x?}",
+                        car.display_name, now.len(), change.fitted, change.taken_off
+                    ));
+                }
+                (_, _, Some(now)) => rt.logger.info(&format!("in {}: parts {now:08x?}", car.display_name)),
+            }
+            if matches!(change, SeatChange::GotIn(_)) {
+                st.parts_before = now;
+            }
+        }
+    }
 
     fn on_live_script_tick(ctx: GameContext) {
         let Some(rt) = LIVE_RUNTIME.get() else {
@@ -659,6 +701,10 @@ mod win_entry {
                 wallet,
                 rt.spawner.is_some()
             ));
+        }
+
+        if DEV_LOG && in_world && is_playing && !is_dead {
+            log_parts(ctx, rt, &mut st, ped_handle);
         }
 
         // Place clean pause-map dealership icons (BLIP_STYLE_SAFEHOUSE + BLIP_CAR sprite)
@@ -1417,6 +1463,10 @@ mod win_entry {
         let bank = LiveBank::bind(&image);
         let notifier = LiveNotifier::bind(&image);
         let spawner = LiveVehicleSpawner::bind(&image);
+        let parts = DEV_LOG.then(|| LiveParts::bind(&image)).flatten();
+        if DEV_LOG {
+            logger.info(&format!("development log: vehicle parts readable={}", parts.is_some()));
+        }
         logger.info(&format!(
             "Leonida Super Autos app: natives={} bank_ok={} notify_ok={} spawner_ok={} xgamesave_ok={}",
             DEALERSHIP_SLICE_NATIVES.len(),
@@ -1458,6 +1508,7 @@ mod win_entry {
         let _ = LIVE_RUNTIME.set(LiveRuntime {
             registry,
             parking: parking::bind(&image),
+            parts,
             bank,
             notifier,
             spawner,
@@ -1486,6 +1537,8 @@ mod win_entry {
                 pending_delivery_blip: None,
                 pending_remove_blips: Vec::new(),
                 store,
+                seat: crate::look::Seat::default(),
+                parts_before: None,
             }),
             _tick: tick,
         });

@@ -293,7 +293,7 @@ cargo build --release --target x86_64-pc-windows-msvc --workspace
 
 ---
 
-Building `career-garage` with `--features dev-log` writes what is only of use for finding out more about the game to its log, such as the voice lines people near by say. Published builds leave it out.
+Building `career-garage` or `walkin-dealers` with `--features dev-log` writes what is only of use for finding out more about the game to its log, such as the voice lines people near by say or the parts of your vehicles. Published builds leave it out.
 
 ---
 

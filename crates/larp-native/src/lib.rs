@@ -24,6 +24,7 @@ pub mod native;
 pub mod native_phone;
 pub mod notify;
 pub mod parking;
+pub mod parts;
 pub mod ped;
 pub mod peds;
 pub mod phone_ui;
