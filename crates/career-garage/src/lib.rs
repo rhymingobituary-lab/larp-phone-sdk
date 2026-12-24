@@ -79,7 +79,7 @@ mod win_entry {
     use super::*;
     use crate::fare;
     use crate::inside::{WayIn, OUTDOORS};
-    use crate::carry::{in_front_of_till, is_on_level, near_the_door, Cargo, Carry, CarryChange, Seen, Spot};
+    use crate::carry::{in_dropoff_area, in_front_of_till, is_on_level, near_the_door, Cargo, Carry, CarryChange, Seen, Spot};
     use larp_native::bank::LiveBank;
     use larp_native::ui::ModNamespace;
     use larp_native::gps;
@@ -212,15 +212,14 @@ mod win_entry {
     #[derive(Default)]
     struct FoodRun {
         carry: Carry,
-        /// Where the food waits at the restaurant, and where the customer takes it.
+        /// Where the food waits at the restaurant.
         collect: Option<Spot>,
-        door: Option<Spot>,
         next_look_ms: i32,
         looking_since_ms: Option<i32>,
         /// The player's ped and its health at the last tick; switching character changes both.
         last_health: Option<(EntityHandle, i32)>,
         marked_drop: Option<[f32; 3]>,
-        handed_over: bool,
+        drop_prompt_sent: bool,
         order_first_told: bool,
         /// Since when the player has been inside the restaurant, or at its door.
         inside_since_ms: Option<i32>,
@@ -784,9 +783,9 @@ mod win_entry {
         ctx: GameContext,
         rt: &LiveRuntime,
         st: &mut LiveState,
-        ped: EntityHandle,
-        player: [f32; 3],
+        (ped, player): (EntityHandle, [f32; 3]),
         is_dead: bool,
+        drop_pressed: bool,
         now_ms: i32,
     ) {
         let on_foot = match ctx.call(
@@ -827,44 +826,62 @@ mod win_entry {
                 food.collect = find_pickup(ctx, rt, &mut food, [venue.x, venue.y, venue.z], (ped, &seen));
                 food_seen_at = food.collect.map(|spot| spot.pos);
             }
-        } else if let (Some(target), None, true) = (delivering_to, food.door, food.carry.is_with_player()) {
-            food.door = find_spot(ctx, rt, &mut food, target, &seen);
-            news = food.door.map(|spot| (spot.pos, false, messages::WALK_TO_DOOR));
         }
 
         let was_dropped = matches!(food.carry.cargo(), Cargo::Dropped { .. });
         let change = food.carry.step(&seen, food.collect);
+        let delivered = delivering_to.is_some_and(|center| {
+            food.carry.deliver(&seen, center, drop_pressed, change, || {
+                rt.props.and_then(|props| food.prop.position(ctx, &rt.registry, props))
+            })
+        });
         if change == Some(CarryChange::PutAway) {
             let vanished = rt.props.and_then(|props| food.prop.vanish(ctx, &rt.registry, props));
             st.pending_releases.extend(vanished.map(|(object, model)| (object, model, false)));
         }
         match change {
-            Some(CarryChange::Dropped) => {
-                food.marked_drop = Some(player);
-                news = Some((player, false, messages::ORDER_DROPPED));
+            Some(CarryChange::Dropped | CarryChange::PutDown) if !delivered => {
+                if let Cargo::Dropped { pos, .. } = food.carry.cargo() {
+                    food.marked_drop = Some(pos);
+                    news = Some((pos, false, messages::ORDER_DROPPED));
+                }
             }
             // Put down beside the car, it comes along when the player gets in.
             Some(CarryChange::PutAway) if !was_dropped => {}
             Some(CarryChange::PickedUp | CarryChange::PutAway) => {
-                news = match (&st.venue_stage, food.door, delivering_to) {
-                    (Some(vs), ..) => Some((vs.staged_pos, true, messages::TAKE_TO_CAR)),
-                    (None, Some(door), _) => Some((door.pos, false, messages::CARRY_TO_DOOR)),
-                    (None, None, Some(target)) => Some((target, false, messages::DELIVER_FOOD)),
-                    (None, None, None) => None,
+                news = match (&st.venue_stage, delivering_to) {
+                    (Some(vs), _) => Some((vs.staged_pos, true, messages::TAKE_TO_CAR)),
+                    (None, Some(target)) => Some((target, false, messages::DELIVER_FOOD)),
+                    (None, None) => None,
                 };
             }
-            Some(CarryChange::TakenOut) | None => {}
+            _ => {}
         }
-        if let Some(door) = food.door.filter(|_| delivering_to.is_some()) {
-            food.handed_over |= food.carry.hand_over(&seen, door);
+        if let Some(center) = delivering_to {
+            let can_drop_here = seen.on_foot && !seen.hit && seen.holding != Some(false)
+                && food.carry.cargo() == Cargo::Held && in_dropoff_area(center, player);
+            if can_drop_here {
+                if !food.drop_prompt_sent {
+                    post_note_from(rt, &venue_title(st), messages::DROP_FOOD);
+                    food.drop_prompt_sent = true;
+                }
+                if st.active_objective_label != messages::DROP_FOOD {
+                    st.active_objective_label = messages::DROP_FOOD.into();
+                }
+            } else if st.active_objective_label == messages::DROP_FOOD {
+                st.active_objective_label = messages::DELIVER_FOOD.into();
+            }
         }
 
+        if let (true, Cargo::Delivered { pos }) = (delivered, food.carry.cargo()) {
+            rt.logger.info(&format!("food delivered at {pos:.1?}"));
+        }
         let place = match food.carry.cargo() {
             Cargo::Waiting => food.collect.map(|spot| Place::Ground(spot.pos)),
             Cargo::Held => Some(Place::Held),
             Cargo::PutAway => Some(Place::Hidden),
             Cargo::Dropped { pos, .. } => Some(Place::Ground(pos)),
-            Cargo::Delivered => Some(Place::Ground(player)),
+            Cargo::Delivered { pos } => Some(Place::Ground(pos)),
         };
         if let Some((props, place)) = rt.props.zip(place) {
             let news = food.prop.update(ctx, &rt.registry, props, &FOOD_BAGS, (ped, player), place, now_ms);
@@ -1262,8 +1279,10 @@ mod win_entry {
                         .filter(|s| matches!(s.job, JobKind::Taxi | JobKind::Food));
                     if let Some(shift) = park_after {
                         let target = shift.active_target;
-                        let dropoff = st.food.as_ref().and_then(|food| food.door)
-                            .map_or([target.x, target.y, target.z], |door| door.pos);
+                        let dropoff = match st.food.as_ref().map(|food| food.carry.cargo()) {
+                            Some(Cargo::Delivered { pos }) => pos,
+                            _ => [target.x, target.y, target.z],
+                        };
                         // Finish handling the order before the parking route takes over.
                         leave_food(ctx, rt, st);
                         st.park_up = Some(crate::park_up::ParkUp::new(dropoff, now_ms));
@@ -1358,9 +1377,6 @@ mod win_entry {
         }
         if let Some(vs) = &st.venue_stage {
             return Some(vs.staged_pos);
-        }
-        if let Some(door) = st.food.as_ref().and_then(|food| food.door) {
-            return Some(door.pos);
         }
         let shift = st.mod_state.active_shift.as_ref()?;
         if shift.stage == ShiftStage::Returning {
@@ -1481,12 +1497,23 @@ mod win_entry {
             }
         }
 
+        // Mask out F4 in live gameplay so WageSlave opens natively from Jason/Lucia's 3D phone.
+        let raw_mask = sample_live_key_mask() & !KeyCode::F4.bit();
+        let mut input = st.tracker.sample(raw_mask);
         if in_world {
             log_carried_by_game(ctx, rt, &mut st, (ped_handle, player_pos), now_ms);
             dress_up(ctx, rt, &mut st, now_ms);
             send_off_passengers(ctx, rt, &mut st, player_pos, now_ms);
             if !mission_active {
-                drive_food(ctx, rt, &mut st, ped_handle, player_pos, is_dead, now_ms);
+                let drop_pressed = st.food.is_some()
+                    && is_playing
+                    && !st.mod_state.menu.open
+                    && !rt.native_phone.is_some_and(|phone| phone.is_phone_open())
+                    && ctx.hub().is_none_or(|hub| hub.shared_focus_tag() == 0)
+                    && (input.edge(KeyCode::InteractE).just_pressed || input.edge(KeyCode::DpadRight).just_pressed)
+                    && ctx.call(&rt.registry, hashes::IS_PLAYER_CONTROL_ON, &[NativeValue::Int(0)])
+                        == Ok(NativeValue::Bool(true));
+                drive_food(ctx, rt, &mut st, (ped_handle, player_pos), is_dead, drop_pressed, now_ms);
                 drive_ride(ctx, rt, &mut st, (ped_handle, player_pos), now_ms);
                 drive_park_up(ctx, rt, &mut st, now_ms);
             }
@@ -1748,7 +1775,7 @@ mod win_entry {
                         let dy = player_pos[1] - s.active_target.y;
                         let dist2d = (dx * dx + dy * dy).sqrt();
                         let arrived = match (&st.food, &st.ride) {
-                            (Some(food), _) => food.handed_over,
+                            (Some(food), _) => matches!(food.carry.cargo(), Cargo::Delivered { .. }),
                             (None, Some(ride)) if s.stage == ShiftStage::ToPickup => ride.rules.is_picked_up(),
                             (None, Some(ride)) => ride.rules.is_dropped_off(),
                             (None, None) => dist2d <= ARRIVAL_RADIUS_M,
@@ -1880,9 +1907,6 @@ mod win_entry {
         if let Some(hub) = ctx.hub() {
             st.arbiter.sync_from_hub(hub);
         }
-        // Mask out F4 in live gameplay so WageSlave opens natively from Jason/Lucia's 3D phone.
-        let raw_mask = sample_live_key_mask() & !KeyCode::F4.bit();
-        let mut input = st.tracker.sample(raw_mask);
         let up_held = input.edge(KeyCode::Up).down || input.edge(KeyCode::PadUp).down;
         let down_held = input.edge(KeyCode::Down).down || input.edge(KeyCode::PadDown).down;
         if let Some(np) = rt.native_phone {

@@ -17,6 +17,14 @@ pub const LOST_MS: i32 = 1_500;
 const LET_GO_MS: i32 = 1_000;
 /// An order put down this close to the vehicle the player gets on comes along.
 const TAKE_ALONG_M: f32 = 4.0;
+const DROPOFF_RADIUS_M: f32 = 15.0;
+/// Accept the doorstep and curb at different heights, while ruling out another floor.
+const DROPOFF_HEIGHT_M: f32 = 3.0;
+
+pub fn in_dropoff_area(center: [f32; 3], at: [f32; 3]) -> bool {
+    (at[0] - center[0]).hypot(at[1] - center[1]) <= DROPOFF_RADIUS_M
+        && (at[2] - center[2]).abs() <= DROPOFF_HEIGHT_M
+}
 
 /// Somewhere to walk to, and how close counts as there.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,7 +63,7 @@ pub enum Cargo {
     /// Out of sight while the player rides.
     PutAway,
     Dropped { pos: [f32; 3], since_ms: i32 },
-    Delivered,
+    Delivered { pos: [f32; 3] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +72,7 @@ pub enum CarryChange {
     PutAway,
     TakenOut,
     Dropped,
+    PutDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -75,8 +84,8 @@ pub struct Carry {
     beside_since_ms: Option<i32>,
     /// The game has had the order in the player's hands since it was last picked up.
     was_in_hands: bool,
-    /// Since when it has been out of them again.
-    lost_since_ms: Option<i32>,
+    /// When and where it first left the player's hands.
+    put_down_since: Option<(i32, [f32; 3])>,
 }
 
 impl Carry {
@@ -103,20 +112,20 @@ impl Carry {
             .steady_since_ms
             .is_some_and(|since| seen.now_ms.saturating_sub(since) >= STEADY_MS);
         let is_picked_up = self.is_picked_up(seen, collect);
-        let is_put_down = self.is_put_down(seen);
-        let (cargo, change) = match self.cargo {
-            Cargo::Dropped { .. } if is_picked_up && !seen.on_foot => (Cargo::PutAway, CarryChange::PutAway),
-            Cargo::Waiting | Cargo::Dropped { .. } if is_picked_up => (Cargo::Held, CarryChange::PickedUp),
-            Cargo::Held if !seen.on_foot => (Cargo::PutAway, CarryChange::PutAway),
-            Cargo::Held if seen.hit => {
+        let put_down_at = self.put_down_at(seen);
+        let (cargo, change) = match (self.cargo, put_down_at) {
+            (Cargo::Dropped { .. }, _) if is_picked_up && !seen.on_foot => (Cargo::PutAway, CarryChange::PutAway),
+            (Cargo::Waiting | Cargo::Dropped { .. }, _) if is_picked_up => (Cargo::Held, CarryChange::PickedUp),
+            (Cargo::Held, _) if !seen.on_foot => (Cargo::PutAway, CarryChange::PutAway),
+            (Cargo::Held, _) if seen.hit => {
                 (Cargo::Dropped { pos: seen.player, since_ms: seen.now_ms }, CarryChange::Dropped)
             }
-            Cargo::Held if is_put_down => {
-                (Cargo::Dropped { pos: seen.player, since_ms: seen.now_ms }, CarryChange::Dropped)
+            (Cargo::Held, Some(pos)) => {
+                (Cargo::Dropped { pos, since_ms: seen.now_ms }, CarryChange::PutDown)
             }
-            Cargo::PutAway if is_steady => (Cargo::Held, CarryChange::TakenOut),
+            (Cargo::PutAway, _) if is_steady => (Cargo::Held, CarryChange::TakenOut),
             // Knocked off something, it falls along with the player.
-            Cargo::Dropped { .. } if seen.hit => {
+            (Cargo::Dropped { .. }, _) if seen.hit => {
                 self.cargo = Cargo::Dropped { pos: seen.player, since_ms: seen.now_ms };
                 return None;
             }
@@ -125,7 +134,7 @@ impl Carry {
         self.cargo = cargo;
         self.beside_since_ms = None;
         self.was_in_hands = change == CarryChange::PickedUp && seen.holding == Some(true);
-        self.lost_since_ms = None;
+        self.put_down_since = None;
         Some(change)
     }
 
@@ -155,22 +164,43 @@ impl Carry {
         self.beside_since_ms.is_some_and(|since| seen.now_ms.saturating_sub(since) >= wait)
     }
 
-    /// Whether the player has put the order down in the game's own way.
-    fn is_put_down(&mut self, seen: &Seen) -> bool {
+    /// Where the player put the order down in the game's own way, once it has stayed down.
+    fn put_down_at(&mut self, seen: &Seen) -> Option<[f32; 3]> {
         self.was_in_hands |= seen.holding == Some(true);
-        let is_lost = self.was_in_hands && seen.holding == Some(false);
-        self.lost_since_ms = is_lost.then(|| self.lost_since_ms.unwrap_or(seen.now_ms));
-        self.lost_since_ms.is_some_and(|since| seen.now_ms.saturating_sub(since) >= LOST_MS)
+        if self.was_in_hands && seen.holding == Some(false) {
+            let (since, at) = *self.put_down_since.get_or_insert((seen.now_ms, seen.player));
+            (seen.now_ms.saturating_sub(since) >= LOST_MS).then_some(at)
+        } else {
+            self.put_down_since = None;
+            None
+        }
     }
 
-    /// Hands the order over if the player stands at `door` with it. Returns true exactly once.
-    pub fn hand_over(&mut self, seen: &Seen, door: Spot) -> bool {
-        let delivered = self.cargo == Cargo::Held && seen.holding != Some(false) && door.is_reached_by(seen);
-        if delivered {
-            self.cargo = Cargo::Delivered;
+    /// Checks delivery after sampling the carry state. A native put-down uses the bag's ground
+    /// position. The mod's contextual input can also set down a bag held by the fallback.
+    pub fn deliver(
+        &mut self,
+        seen: &Seen,
+        center: [f32; 3],
+        drop_pressed: bool,
+        change: Option<CarryChange>,
+        bag_position: impl FnOnce() -> Option<[f32; 3]>,
+    ) -> bool {
+        if !seen.on_foot || seen.hit {
+            return false;
         }
-        delivered
+        let pos = match (change, self.cargo) {
+            (Some(CarryChange::PutDown), Cargo::Dropped { pos, .. }) => bag_position().unwrap_or(pos),
+            (None, Cargo::Held) if drop_pressed && seen.holding != Some(false) => seen.player,
+            _ => return false,
+        };
+        if !in_dropoff_area(center, pos) {
+            return false;
+        }
+        self.cargo = Cargo::Delivered { pos };
+        true
     }
+
 }
 
 /// Whether `at` is on the same floor as `target`, which is measured at the floor or at a person's

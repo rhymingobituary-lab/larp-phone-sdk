@@ -275,7 +275,7 @@ fn handing_over_food_starts_the_scooter_parking_leg_before_payout() {
 fn carrying_messages_fit_a_card() {
     for text in [
         messages::COLLECT_ORDER, messages::TAKE_TO_CAR, messages::ORDER_FIRST,
-        messages::ORDER_DROPPED, messages::WALK_TO_DOOR, messages::CARRY_TO_DOOR,
+        messages::ORDER_DROPPED, messages::DROP_FOOD,
         messages::DELIVER_FOOD, messages::GETTING_IN, messages::PASSENGER_LOST,
         messages::PARK_THE_TAXI,
         messages::PARK_THE_SCOOTER,

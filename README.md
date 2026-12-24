@@ -162,7 +162,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 A parody gig-work app with two tabs, on the phone's app grid.
 
 - **Lüser (taxi):** collect the cab, pick up a fare who is waiting on the pavement, drop them off, then leave the cab in a parking space to get paid. Passengers mind how you drive.
-- **Lüser Eats:** walk into the restaurant, carry the bag out by hand, ride a scooter to a customer near by and take it to the door.
+- **Lüser Eats:** pick up the bag and ride to the customer. On foot, set it down anywhere within 15 m of the delivery marker with **E** or **D-pad Right**, or use the game's own put-down control. Park the scooter to get paid.
 - **Pay:** the listed pay sounds good. Then comes the vehicle rental fee.
 - **Settings:** passenger reactions on or off, and a pay multiplier for Lüser's jobs only. WageSlave has its own.
 
