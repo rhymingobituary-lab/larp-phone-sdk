@@ -252,15 +252,26 @@ fn is_open(ctx: GameContext, registry: &NativeRegistry, case: i32) -> Option<boo
     }
 }
 
-/// The cases the player is wanted for right now, by number.
-pub fn open_cases(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> Vec<u32> {
-    distinct_cases([LOCAL, LAW].map(|force| case_of(ctx, registry, player, force, false)))
+/// The cases the player is wanted for, by number. The game does not name one while the player is in
+/// hiding, so those of `before` count for as long as they are open.
+pub fn open_cases(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle, before: &[u32]) -> Vec<u32> {
+    let named = distinct_cases([LOCAL, LAW].map(|force| case_of(ctx, registry, player, force, false)));
+    with_hidden(named, before, |case| is_open(ctx, registry, i32::try_from(case).ok()?))
+}
+
+fn with_hidden(mut named: Vec<u32>, before: &[u32], is_open: impl Fn(u32) -> Option<bool>) -> Vec<u32> {
+    for &case in before {
+        if !named.contains(&case) && is_open(case) == Some(true) {
+            named.push(case);
+        }
+    }
+    named
 }
 
 fn distinct_cases(answers: impl IntoIterator<Item = Option<i32>>) -> Vec<u32> {
     let mut cases = Vec::new();
     for case in answers.into_iter().flatten().filter_map(|case| u32::try_from(case).ok()) {
-        if !cases.contains(&case) {
+        if case != 0 && !cases.contains(&case) {
             cases.push(case);
         }
     }
@@ -331,8 +342,18 @@ mod tests {
 
     #[test]
     fn a_case_that_several_forces_are_on_is_one_case() {
-        assert_eq!(distinct_cases([Some(3), Some(3), Some(-1), None, Some(5)]), [3, 5]);
+        assert_eq!(distinct_cases([Some(3), Some(3), Some(-1), None, Some(5), Some(0)]), [3, 5]);
         assert!(distinct_cases([Some(-1), None]).is_empty());
+    }
+
+    #[test]
+    fn a_case_goes_on_while_the_player_is_in_hiding() {
+        let is_open = |case| match case {
+            4 => Some(true),
+            5 => Some(false),
+            _ => None,
+        };
+        assert_eq!(with_hidden(vec![7], &[4, 5, 6, 7], is_open), [7, 4]);
     }
 
     #[test]

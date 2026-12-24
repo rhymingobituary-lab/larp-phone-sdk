@@ -4,7 +4,7 @@ use larp_police_response::controller::{Action, Gate, Point};
 use larp_police_response::gangs::{NearbyPed, RelationshipGroup};
 use larp_police_response::hooks::{
     apply_four_site_transaction, is_police_dispatch_type, HideoutExclusionZone,
-    is_held, INCIDENT_TYPE_WANTED,
+    is_held, places_for, Owed, INCIDENT_TYPE_WANTED,
 };
 use larp_police_response::mission::MissionState;
 use larp_police_response::scene::{SceneAction, SCENE_RESPONSE_WINDOW_MS};
@@ -113,4 +113,43 @@ fn only_the_players_own_cases_are_held() {
     assert!(!is_held(INCIDENT_TYPE_WANTED, 8, held), "someone else's");
     assert!(!is_held(2, 7, held), "a fire or an injury");
     assert!(!is_held(INCIDENT_TYPE_WANTED, 0, held), "an empty place is no case");
+}
+
+#[test]
+fn a_case_that_stays_held_keeps_its_place() {
+    // Another thread may look between two writes, and must never miss one that is held.
+    assert_eq!(places_for([7, 9, 0], &[9]), [0, 9, 0]);
+    assert_eq!(places_for([0, 9, 0], &[4, 9]), [4, 9, 0]);
+    assert_eq!(places_for([7, 9, 4], &[]), [0; 3]);
+    assert_eq!(places_for([0; 3], &[1, 2, 3, 4]), [1, 2, 3]);
+}
+
+#[test]
+fn police_that_were_sent_for_during_the_hold_are_sent_for_after_it() {
+    let owed = Owed::new();
+    owed.note(7);
+    owed.note(7);
+    owed.note(9);
+    assert!(!owed.settle(8), "nobody sent for them");
+    assert!(owed.settle(7));
+    assert!(!owed.settle(7), "only once");
+    assert!(owed.settle(9));
+    owed.note(0);
+    assert!(!owed.settle(0), "no case");
+}
+
+#[test]
+fn a_hideout_fight_ends_the_hold_for_good() {
+    let mut m = PoliceResponseMod::new(Config::default());
+    let scene = Point::new(400.0, -300.0, 10.0);
+    let gang = [3, 4].map(|handle| NearbyPed { handle, group: RelationshipGroup::GangLittleCuba, position: scene });
+    let _ = m.tick(10_000, scene, false);
+    let gate = |m: &mut PoliceResponseMod| {
+        m.evaluate_dispatch(1, INCIDENT_TYPE_WANTED, true, 5, scene, MissionState::FreeRoam, &gang, false)
+    };
+    assert_eq!(gate(&mut m), Gate::Hold);
+    m.hideout_exclusion = Some(HideoutExclusionZone { center: scene, radius_m: 60.0 });
+    assert_eq!(gate(&mut m), Gate::Pass);
+    m.hideout_exclusion = None;
+    assert_eq!(gate(&mut m), Gate::Pass, "police that are on their way are not called off");
 }

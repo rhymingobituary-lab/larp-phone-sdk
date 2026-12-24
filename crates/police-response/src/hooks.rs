@@ -1,6 +1,8 @@
 //! Verified GTA VI 1.0.2.1 police dispatch hook RVAs, signatures, dispatch-type filter,
 //! and Rent Mod scripted hideout exclusion.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use larp_native::hook::{HookError, PatchTransaction};
 use larp_native::image::GameImage;
 
@@ -51,6 +53,50 @@ pub fn is_held(incident_type: i32, id: u32, held: [u32; 3]) -> bool {
     incident_type == INCIDENT_TYPE_WANTED && id != 0 && held.contains(&id)
 }
 
+/// Where to put `wanted` among the incidents held. One that is held already keeps its place, so that a
+/// detour on another thread never misses it between two writes.
+pub fn places_for(current: [u32; 3], wanted: &[u32]) -> [u32; 3] {
+    let mut places = current.map(|id| if wanted.contains(&id) { id } else { 0 });
+    for &id in wanted {
+        if !places.contains(&id) {
+            if let Some(empty) = places.iter_mut().find(|place| **place == 0) {
+                *empty = id;
+            }
+        }
+    }
+    places
+}
+
+/// The incidents that police were sent for during the hold. The game mostly does that once, by a
+/// switch on the incident, and police might never come if it stayed off after the hold.
+#[derive(Debug, Default)]
+pub struct Owed([AtomicU32; 8]);
+
+impl Owed {
+    pub const fn new() -> Self {
+        Self([const { AtomicU32::new(0) }; 8])
+    }
+
+    pub fn note(&self, id: u32) {
+        if id == 0 || self.0.iter().any(|place| place.load(Ordering::Acquire) == id) {
+            return;
+        }
+        for place in &self.0 {
+            if place.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                return;
+            }
+        }
+        // Full of incidents long over: the first makes way.
+        self.0[0].store(id, Ordering::Release);
+    }
+
+    /// Whether they were sent for, which is then no longer owed.
+    pub fn settle(&self, id: u32) -> bool {
+        id != 0
+            && self.0.iter().any(|place| place.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok())
+    }
+}
+
 /// Optional Rent Mod scripted gang hideout zone excluded from police-delay handling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HideoutExclusionZone {
@@ -94,7 +140,7 @@ pub mod live {
     //! Police Response Time's `src/native_hooks.rs` for GTA VI 1.0.2.1).
 
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use super::*;
 
@@ -129,7 +175,15 @@ pub mod live {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     /// Incidents police are being held back from; `0` is an empty place.
     static HELD_INCIDENTS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
-    static BLOCKED_TOTAL: AtomicU32 = AtomicU32::new(0);
+    static OWED: Owed = Owed::new();
+    /// How often each detour held something back: officers, resources, cruisers, being sent for. The
+    /// last one is how often police were sent for after a hold.
+    static COUNTS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+    const OFFICERS: usize = 0;
+    const RESOURCES: usize = 1;
+    const CRUISERS: usize = 2;
+    const SENT_FOR: usize = 3;
+    const SENT_FOR_LATER: usize = 4;
 
     static ORIG_CAN_SPAWN_NOW: AtomicUsize = AtomicUsize::new(0);
     static ORIG_SPAWN_NEW_RESOURCES: AtomicUsize = AtomicUsize::new(0);
@@ -140,13 +194,35 @@ pub mod live {
 
     /// Holds police back from exactly these incidents.
     pub fn set_held_incidents(incidents: &[u32]) {
-        for (i, place) in HELD_INCIDENTS.iter().enumerate() {
-            place.store(incidents.get(i).copied().unwrap_or(0), Ordering::Release);
+        let places = places_for(HELD_INCIDENTS.each_ref().map(|place| place.load(Ordering::Acquire)), incidents);
+        for (place, id) in HELD_INCIDENTS.iter().zip(places) {
+            place.store(id, Ordering::Release);
         }
     }
 
-    pub fn blocked_total() -> u32 {
-        BLOCKED_TOTAL.load(Ordering::Relaxed)
+    pub fn counts() -> [u32; 5] {
+        COUNTS.each_ref().map(|count| count.load(Ordering::Relaxed))
+    }
+
+    fn count(what: usize) {
+        COUNTS[what].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Has police sent for after all, if the game did so while they were held back.
+    ///
+    /// # Safety
+    /// `incident` is null or live, and not held.
+    unsafe fn settle(incident: *mut u8) {
+        let orig = ORIG_TRIGGER_DISPATCH.load(Ordering::Acquire);
+        if incident.is_null() || orig == 0 {
+            return;
+        }
+        let id = unsafe { std::ptr::read_unaligned(incident.add(INCIDENT_ID_OFF) as *const u32) };
+        if OWED.settle(id) {
+            let trigger: FnTriggerDispatch = unsafe { std::mem::transmute(orig) };
+            unsafe { trigger(incident, 1) };
+            count(SENT_FOR_LATER);
+        }
     }
 
     unsafe fn should_block_incident(incident: *mut u8) -> bool {
@@ -166,9 +242,11 @@ pub mod live {
 
     unsafe extern "C" fn detour_can_spawn_now(incident: *mut u8) -> u8 {
         if unsafe { should_block_incident(incident) } {
-            BLOCKED_TOTAL.fetch_add(1, Ordering::Relaxed);
+            count(OFFICERS);
             return 0;
         }
+        // SAFETY: the game passes a live incident, and it was just found not to be held.
+        unsafe { settle(incident) };
         let orig = ORIG_CAN_SPAWN_NOW.load(Ordering::Acquire);
         if orig != 0 {
             let f: FnCanSpawnNow = unsafe { std::mem::transmute(orig) };
@@ -185,9 +263,13 @@ pub mod live {
     ) {
         if !service.is_null() {
             let dt = unsafe { std::ptr::read_unaligned(service.add(SERVICE_DISPATCH_TYPE_OFF) as *const i32) };
-            if is_police_dispatch_type(dt) && unsafe { should_block_incident(incident) } {
-                BLOCKED_TOTAL.fetch_add(1, Ordering::Relaxed);
-                return;
+            if is_police_dispatch_type(dt) {
+                if unsafe { should_block_incident(incident) } {
+                    count(RESOURCES);
+                    return;
+                }
+                // SAFETY: as above.
+                unsafe { settle(incident) };
             }
         }
         let orig = ORIG_SPAWN_NEW_RESOURCES.load(Ordering::Acquire);
@@ -212,7 +294,7 @@ pub mod live {
                 let resolve_inc: FnResolveIncidentHandle = unsafe { std::mem::transmute(resolve_inc_addr) };
                 let inc = unsafe { resolve_inc(inc_handle) };
                 if unsafe { should_block_incident(inc) } {
-                    BLOCKED_TOTAL.fetch_add(1, Ordering::Relaxed);
+                    count(CRUISERS);
                     return 0;
                 }
             }
@@ -227,9 +309,16 @@ pub mod live {
     }
 
     unsafe extern "C" fn detour_trigger_dispatch(incident: *mut u8, trigger: u8) {
-        if trigger != 0 && unsafe { should_block_incident(incident) } {
-            BLOCKED_TOTAL.fetch_add(1, Ordering::Relaxed);
-            return;
+        if unsafe { should_block_incident(incident) } {
+            // SAFETY: only a live incident is held.
+            let id = unsafe { std::ptr::read_unaligned(incident.add(INCIDENT_ID_OFF) as *const u32) };
+            if trigger != 0 {
+                OWED.note(id);
+                count(SENT_FOR);
+                return;
+            }
+            // Called off again.
+            let _ = OWED.settle(id);
         }
         let orig = ORIG_TRIGGER_DISPATCH.load(Ordering::Acquire);
         if orig != 0 {

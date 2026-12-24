@@ -66,6 +66,8 @@ impl PoliceResponseMod {
 
         if let Some(zone) = self.hideout_exclusion {
             if zone.contains(scene) {
+                // For good, or police on their way would be held up once the player leaves.
+                let _ = self.controller.escalate(handle);
                 return Gate::Pass;
             }
         }
@@ -139,13 +141,18 @@ mod win_entry {
     const GANG_SCAN_MS: u32 = 500;
     /// From this wanted level on, police are never held back.
     const MAJOR_CRIME_WANTED_LEVEL: i32 = 4;
+    /// About ten seconds.
+    const COUNTS_EVERY_TICKS: u64 = 400;
     /// Any police dispatch type; the detours check the real one.
     const POLICE_DISPATCH: i32 = 1;
 
     struct LiveState {
         mod_state: PoliceResponseMod,
         logged_first_tick: bool,
-        last_blocked_logged: u32,
+        counts_logged: [u32; 5],
+        /// The player's incidents at the last tick.
+        incidents: Vec<u32>,
+        told_of_missing_case: bool,
         last_gang_scan: Option<u32>,
         /// The incidents in progress whose outcome is in the log, and who was near meanwhile: how
         /// many known gang members at most, and the models of the others.
@@ -248,8 +255,25 @@ mod win_entry {
         pos: Point,
         timer_ms: u32,
     ) -> Vec<u32> {
-        let incidents = larp_native::police::open_cases(ctx, &rt.registry, player);
+        let before = std::mem::take(&mut st.incidents);
+        let incidents = larp_native::police::open_cases(ctx, &rt.registry, player, &before);
+        st.incidents.clone_from(&incidents);
         st.mod_state.controller.sync_active(&incidents);
+        let wanted_level = match ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]) {
+            Ok(NativeValue::Int(level)) => Some(level),
+            _ => None,
+        };
+        for id in incidents.iter().filter(|id| !before.contains(id)) {
+            rt.logger.info(&format!("incident {id}: begun, wanted level {wanted_level:?}"));
+        }
+        for id in before.iter().filter(|id| !incidents.contains(id)) {
+            rt.logger.info(&format!("incident {id}: over"));
+        }
+        let is_missing = incidents.is_empty() && wanted_level.is_some_and(|level| level > 0);
+        if is_missing && !st.told_of_missing_case {
+            rt.logger.warn(&format!("wanted level {wanted_level:?}, but no incident: police cannot be held back"));
+        }
+        st.told_of_missing_case = is_missing;
         if incidents.is_empty() {
             st.told.clear();
             st.others_seen.clear();
@@ -262,10 +286,8 @@ mod win_entry {
             Some(true) => MissionState::InMission,
             None => MissionState::Unknown,
         };
-        let is_major_crime = matches!(
-            ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]),
-            Ok(NativeValue::Int(level)) if level >= MAJOR_CRIME_WANTED_LEVEL
-        );
+        // Not known is taken for major: police then come as they would without this mod.
+        let is_major_crime = wanted_level.is_none_or(|level| level >= MAJOR_CRIME_WANTED_LEVEL);
 
         let scan_due = st.last_gang_scan.is_none_or(|at| timer_ms.wrapping_sub(at) >= GANG_SCAN_MS);
         let undecided = incidents.iter().any(|&id| st.mod_state.controller.can_classify(id));
@@ -302,8 +324,12 @@ mod win_entry {
                 held.push(id);
             } else if !st.mod_state.controller.can_classify(id) && st.told.insert(id) {
                 rt.logger.info(&format!(
-                    "incident {id}: not held, as at most {} known gang members were near ({mission_state:?}, major={is_major_crime}); other models: {:x?}",
-                    st.most_gang_seen, st.others_seen
+                    "incident {id}: not held. At most {} known gang members were near, {} are needed within {} m. {mission_state:?}, major={is_major_crime}, in a hideout={}; other models: {:x?}",
+                    st.most_gang_seen,
+                    crate::gangs::MIN_IDENTIFIED_GANG_MEMBERS,
+                    crate::gangs::GANG_SCENE_RADIUS_M,
+                    st.mod_state.hideout_exclusion.is_some_and(|zone| zone.contains(pos)),
+                    st.others_seen
                 ));
             }
         }
@@ -368,6 +394,9 @@ mod win_entry {
         // Tell the 4 native detours which of the player's incidents to hold police back from.
         if in_world {
             let held = held_incidents(ctx, rt, &mut st, ped, pos, timer_ms);
+            if is_dead && !held.is_empty() {
+                rt.logger.info(&format!("the player died: police are no longer held back from {held:?}"));
+            }
             police_hooks::set_held_incidents(if is_dead { &[] } else { &held });
         } else {
             police_hooks::set_held_incidents(&[]);
@@ -393,10 +422,13 @@ mod win_entry {
         for sa in scene_actions {
             rt.logger.info(&format!("scene responder action: {sa:?}"));
         }
-        let blocked = police_hooks::blocked_total();
-        if blocked != st.last_blocked_logged {
-            st.last_blocked_logged = blocked;
-            rt.logger.info(&format!("police dispatch detours held count={blocked}"));
+        let counts = police_hooks::counts();
+        if counts != st.counts_logged && ctx.tick_number().is_multiple_of(COUNTS_EVERY_TICKS) {
+            st.counts_logged = counts;
+            let [officers, resources, cruisers, sent_for, sent_for_later] = counts;
+            rt.logger.info(&format!(
+                "held back so far: officers={officers} resources={resources} cruisers={cruisers} sent for={sent_for}; sent for after a hold={sent_for_later}"
+            ));
         }
     }
 
@@ -436,7 +468,9 @@ mod win_entry {
             state: Mutex::new(LiveState {
                 mod_state: PoliceResponseMod::new(cfg),
                 logged_first_tick: false,
-                last_blocked_logged: 0,
+                counts_logged: [0; 5],
+                incidents: Vec::new(),
+                told_of_missing_case: false,
                 last_gang_scan: None,
                 told: BTreeSet::new(),
                 others_seen: BTreeSet::new(),
