@@ -16,16 +16,16 @@ pub const LINE_COLS: usize = 38;
 /// on a key, up to the statement that stands for what is really done: the records are gone by then,
 /// and the last lines are up while the game is asked about each of them.
 const BREAK_IN: [&str; 8] = [
-    "$ nmap -sV -p22,5432 cad.lcpd.internal",
+    "$ nmap -sV -p22,5432 cad.vcpd.internal",
     "22/tcp open ssh OpenSSH 8.9p1",
     "> CVE-2024-6387: sshd vulnerable",
     "$ ssh2john id_rsa > k && john k",
     "> id_rsa passphrase cracked",
-    "lcpd=# DELETE FROM warrants;",
-    "lcpd=# SELECT * FROM bolo; -- face?",
-    "lcpd=# SELECT * FROM plates;",
+    "vcpd=# DELETE FROM warrants;",
+    "vcpd=# SELECT * FROM bolo; -- face?",
+    "vcpd=# SELECT * FROM plates;",
 ];
-const AGAIN: [&str; 2] = ["> replica restored the rows", "lcpd=# DROP SUBSCRIPTION cad_sync;"];
+const AGAIN: [&str; 2] = ["> replica restored the rows", "vcpd=# DROP SUBSCRIPTION cad_sync;"];
 
 /// What one look at the police says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

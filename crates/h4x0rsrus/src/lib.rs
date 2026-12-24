@@ -112,7 +112,7 @@ impl HackerTab {
         match self {
             Self::Banks => "root@buckme:~# H4ck the banks!",
             Self::Haarp => "root@haarp:~# H4ck the planet!",
-            Self::Police => "root@lcpd:~# H4ck the Police!",
+            Self::Police => "root@vcpd:~# H4ck the Police!",
         }
     }
 
@@ -153,8 +153,8 @@ impl Default for HackerState {
 pub fn purge_result(is_cleared: bool, held: &[&str]) -> String {
     match held.first() {
         _ if is_cleared => "> [OK] 0 rows: stars, BOLO, plates".into(),
-        Some(what) => format!("> [!!] LCPD still has your {what}"),
-        None => "> [!!] LCPD did not answer. Try again".into(),
+        Some(what) => format!("> [!!] VCPD still has your {what}"),
+        None => "> [!!] VCPD did not answer. Try again".into(),
     }
 }
 
@@ -231,7 +231,7 @@ impl HackerState {
             HackerTab::Police => vec![
                 terminal_ui::TerminalRow {
                     title: "Clear Wanted Level".to_string(),
-                    subtitle: format!("Purge LCPD heat (current: {wanted_level}*)"),
+                    subtitle: format!("Purge VCPD heat (current: {wanted_level}*)"),
                     badge: "PURGE".to_string(),
                 },
                 terminal_ui::TerminalRow {
@@ -264,7 +264,6 @@ mod win_entry {
     use larp_native::bank::LiveBank;
     use larp_native::image::GameImage;
     use larp_native::input::{sample_live_key_mask, InputTracker, KeyCode};
-    use larp_native::police::Police;
     use larp_native::native::{hashes, EntityHandle, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
     use larp_native::native_phone::{
         SharedNativePhone, LARP_PHONE_INPUT_BACK, LARP_PHONE_INPUT_DOWN, LARP_PHONE_INPUT_LEFT,
@@ -272,12 +271,14 @@ mod win_entry {
     };
     use larp_native::notify::LiveNotifier;
     use larp_native::phone_ui::{PHONE_H, PHONE_W};
+    use larp_native::police::Police;
     use larp_native::tick::{GameContext, TickRegistration};
 
+    use crate::purge::{Look, Order, Purge, LOOK_EVERY_TICKS};
     use crate::terminal_ui::win_terminal::TerminalRenderer;
     use crate::terminal_ui::{render_hacker_icon_rgba, TerminalScreen, TERM_BG, TERM_GREEN};
     use crate::{
-        purge::{Look, Order, Purge, LOOK_EVERY_TICKS}, purge_result, resolve_weather_hash, HackerState, HackerTab, WeatherMode, WeatherTransition, BANK_GRANTS,
+        purge_result, resolve_weather_hash, HackerState, HackerTab, WeatherMode, WeatherTransition, BANK_GRANTS,
     };
 
     // Binary-verified 1.0.2.1 live weather table RVAs (0x38-byte entries, u32 JOAAT hash at +0x00).
@@ -313,8 +314,11 @@ mod win_entry {
         splash_ticks: u8,
         splash_drawn: bool,
         tracker: InputTracker,
-        purge: Option<Purge>,
+        /// The one going on, and for which character.
+        purge: Option<(Purge, EntityHandle)>,
         police: Police,
+        /// Those closed last, so that one that will not close is logged only once.
+        last_closed: Vec<(i32, bool)>,
     }
 
     struct LiveRuntime {
@@ -340,28 +344,37 @@ mod win_entry {
     const NEVER_WANTED_EVERY_TICKS: u64 = 5;
 
     /// Clears the wanted level, and logs every step and what the police have after it.
-    fn purge(ctx: GameContext, rt: &LiveRuntime, police: &mut Police, player: EntityHandle, attempt: u8) {
+    fn clear_police(ctx: GameContext, rt: &LiveRuntime, police: &mut Police, player: EntityHandle, attempt: u8) {
         police.note(ctx, &rt.registry, player);
         let mut before = police.file(ctx, &rt.registry, player);
         rt.logger.info(&format!("purge try {attempt}: they hold {:?}: {before:?}", before.held()));
-        if attempt > 1 {
-            let closed = police.close_cases(ctx, &rt.registry);
-            rt.logger.info(&format!("purge try {attempt}: closed the cases {closed:?}"));
-        }
         let police = &*police;
-        police.forget(ctx, &rt.registry, player, &mut |what, was_taken| {
+        let mut log = |what: &str, was_taken: bool| {
             let now = police.file(ctx, &rt.registry, player);
             let change = if now == before { "no change".to_string() } else { format!("now hold {:?}: {now:?}", now.held()) };
             rt.logger.info(&format!("purge try {attempt}: {what} (taken={was_taken}): {change}"));
             before = now;
-        });
+        };
+        police.forget(ctx, &rt.registry, player, &mut log);
+        // The game closes a case by itself, given a moment. What is left of one goes last, or what the
+        // police know of the player would outlive it.
+        if attempt > 1 {
+            for (case, was_taken) in police.close_cases(ctx, &rt.registry) {
+                log(&format!("close case {case}"), was_taken);
+            }
+        }
     }
 
     /// Looks whether the wanted level is really gone. Only that is ever called cleared.
     fn follow_purge(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, player: EntityHandle) {
-        let Some(mut purge) = st.purge.take() else {
+        let Some((mut purge, whose)) = st.purge.take() else {
             return;
         };
+        if whose != player {
+            rt.logger.info("purge verdict: none, as the player is someone else now");
+            st.app.status_line = "> [!!] Session lost. Try again".into();
+            return;
+        }
         st.police.note(ctx, &rt.registry, player);
         let file = st.police.file(ctx, &rt.registry, player);
         let held = file.held();
@@ -372,24 +385,27 @@ mod win_entry {
         };
         rt.logger.info(&format!("purge check: {look:?}, they hold {held:?}: {file:?}"));
         let is_cleared = match purge.look(look) {
-            None => {
-                st.app.status_line = purge.line().into();
-                st.purge = Some(purge);
-                return;
-            }
-            Some(Order::Clear(attempt)) => {
-                self::purge(ctx, rt, &mut st.police, player, attempt);
-                st.app.status_line = purge.line().into();
-                st.purge = Some(purge);
-                return;
-            }
             Some(Order::Cleared) => true,
             Some(Order::StillWanted) => false,
+            going_on => {
+                if let Some(Order::Clear(attempt)) = going_on {
+                    clear_police(ctx, rt, &mut st.police, player, attempt);
+                }
+                if st.app.tab == HackerTab::Police {
+                    st.app.status_line = purge.line().into();
+                }
+                st.purge = Some((purge, whose));
+                return;
+            }
         };
         rt.logger.info(&format!("purge verdict: {}", if is_cleared { "CLEARED" } else { "NOT cleared" }));
         st.app.status_line = purge_result(is_cleared, &held);
         if let Some(notifier) = rt.notifier {
-            let text = if is_cleared { "Wanted level cleared!" } else { "Police are still after you" };
+            let text = match held.is_empty() {
+                _ if is_cleared => "Wanted level cleared!",
+                true => "Police did not answer. Try again",
+                false => "Police are still after you",
+            };
             unsafe { notifier.post_mobile_card("H4x0rsRus", text, 4.0) };
         }
     }
@@ -406,8 +422,9 @@ mod win_entry {
         st.police.forget(ctx, &rt.registry, player, &mut |_, _| {});
         if wanted_level(ctx, rt, player) == 0 {
             let closed = st.police.close_cases(ctx, &rt.registry);
-            if !closed.is_empty() {
-                rt.logger.info(&format!("never wanted: police cases {closed:?} were still open: closed"));
+            if !closed.is_empty() && closed != st.last_closed {
+                rt.logger.info(&format!("never wanted: closing cases that were still open (taken?): {closed:?}"));
+                st.last_closed = closed;
             }
         }
     }
@@ -441,7 +458,8 @@ mod win_entry {
         if ctx.tick_number().is_multiple_of(NOTE_EVERY_TICKS) {
             st.police.note(ctx, &rt.registry, ped_handle);
         }
-        if st.app.never_wanted {
+        // Not during a purge, which would not see what is done here.
+        if st.app.never_wanted && st.purge.is_none() {
             never_wanted(ctx, rt, &mut st, ped_handle);
         }
         if ctx.tick_number().is_multiple_of(LOOK_EVERY_TICKS) {
@@ -599,9 +617,11 @@ mod win_entry {
                     if st.app.selected == 0 {
                         let begun = Purge::begun();
                         st.app.status_line = begun.line().into();
-                        st.purge = Some(begun);
+                        if st.purge.replace((begun, ped_handle)).is_some() {
+                            rt.logger.info("purge verdict: none, as another one was begun");
+                        }
                         post_note("Breaking into the police network...");
-                        purge(ctx, rt, &mut st.police, ped_handle, 1);
+                        clear_police(ctx, rt, &mut st.police, ped_handle, 1);
                     } else {
                         st.app.never_wanted = !st.app.never_wanted;
                         if st.app.never_wanted {
@@ -692,6 +712,7 @@ mod win_entry {
                 tracker: InputTracker::new(),
                 purge: None,
                 police: Police::default(),
+                last_closed: Vec::new(),
             }),
             _tick: tick,
         });
@@ -772,7 +793,7 @@ mod tests {
 
         st.tab = st.tab.next();
         assert_eq!(st.tab, HackerTab::Police);
-        assert_eq!(st.tab.prompt_line(), "root@lcpd:~# H4ck the Police!");
+        assert_eq!(st.tab.prompt_line(), "root@vcpd:~# H4ck the Police!");
         let s_pol = st.build_screen(8_905, 3);
         assert_eq!(s_pol.rows.len(), 2);
         assert!(s_pol.rows[0].subtitle.contains("3*"));

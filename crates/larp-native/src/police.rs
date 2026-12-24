@@ -5,9 +5,10 @@
 use crate::native::{hashes, EntityHandle, NativeRegistry, NativeValue};
 use crate::tick::GameContext;
 
-/// All police by the name the game's own scripts use, `law`. Every force under them keeps its own
-/// record of the player as well.
+/// All police by the name the game's own scripts use, `law`, and the ones the player has to do with
+/// where they are. Every force keeps its own record of the player as well.
 const LAW: u32 = 0x11CA_4541;
+const LOCAL: u32 = 0;
 
 /// Asks whether these police would know the player. There are two records to look in, what the ones on
 /// the case know and what is remembered beyond it. With neither switched on the game always says no.
@@ -46,6 +47,7 @@ impl PoliceFile {
     pub fn held(&self) -> Vec<&'static str> {
         [
             ("stars", self.wanted_level.is_some_and(|level| level > 0)),
+            ("crimes", self.score.is_some_and(|score| score > 0)),
             ("open case", self.cases.iter().flatten().any(|&case| case != -1)),
             ("old case", self.left_open.as_ref().is_some_and(|cases| !cases.is_empty())),
             ("pursuit", self.pursuers.is_some_and(|count| count > 0)),
@@ -66,6 +68,7 @@ impl PoliceFile {
     pub fn is_clean(&self) -> bool {
         !self.is_wanted()
             && self.wanted_level.is_some()
+            && self.score.is_some()
             && self.pursuers.is_some()
             && !self.cases.is_empty()
             && self.cases.iter().all(Option::is_some)
@@ -83,24 +86,29 @@ fn any_knows(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     })
 }
 
-/// The police the player has had to do with: which forces, and which cases by number.
+/// The police one player has had to do with: which forces, and which cases by number.
 #[derive(Debug)]
 pub struct Police {
+    player: EntityHandle,
     forces: Vec<u32>,
     cases: Vec<i32>,
 }
 
 impl Default for Police {
     fn default() -> Self {
-        Self { forces: vec![LAW], cases: Vec::new() }
+        Self { player: EntityHandle::ZERO, forces: vec![LAW, LOCAL], cases: Vec::new() }
     }
 }
 
 impl Police {
-    const MOST: usize = 16;
+    const MOST_CASES: usize = 16;
+    const MOST_FORCES: usize = 6;
 
-    /// Keeps in mind which force the player has to do with now, and which cases they are in.
+    /// Keeps in mind which force the player has to do with now, and which cases they are in. Needs to be
+    /// called often, so that a case is dropped before the game gives its number to someone else's.
     pub fn note(&mut self, ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
+        self.is_about(player);
+        self.drop_over(|case| is_open(ctx, registry, case));
         let ped = NativeValue::Handle(player);
         if let Ok(NativeValue::Hash(force)) = ctx.call(registry, hashes::GET_LAW_FACTION_OF_PED, &[ped]) {
             self.note_force(force);
@@ -112,11 +120,22 @@ impl Police {
         }
     }
 
+    /// What was noted of another character says nothing about this one.
+    fn is_about(&mut self, player: EntityHandle) {
+        if self.player != player {
+            *self = Self { player, ..Self::default() };
+        }
+    }
+
+    fn drop_over(&mut self, is_open: impl Fn(i32) -> Option<bool>) {
+        self.cases.retain(|&case| is_open(case) != Some(false));
+    }
+
     fn note_force(&mut self, force: u32) {
-        if force != 0 && !self.forces.contains(&force) {
-            if self.forces.len() == Self::MOST {
-                // Never the first, which stands for all of them.
-                self.forces.remove(1);
+        if !self.forces.contains(&force) {
+            if self.forces.len() == Self::MOST_FORCES {
+                // Never the first two, which stand for all of them and for the local ones.
+                self.forces.remove(2);
             }
             self.forces.push(force);
         }
@@ -124,7 +143,7 @@ impl Police {
 
     fn note_case(&mut self, case: Option<i32>) {
         if let Some(case) = case.filter(|case| *case != -1 && !self.cases.contains(case)) {
-            if self.cases.len() == Self::MOST {
+            if self.cases.len() == Self::MOST_CASES {
                 self.cases.remove(0);
             }
             self.cases.push(case);
@@ -159,22 +178,19 @@ impl Police {
     fn left_open(&self, ctx: GameContext, registry: &NativeRegistry) -> Option<Vec<i32>> {
         let mut open = Vec::new();
         for &case in &self.cases {
-            match ctx.call(registry, hashes::IS_INCIDENT_VALID, &[NativeValue::Int(case), NativeValue::Bool(false)]) {
-                Ok(NativeValue::Bool(true)) => open.push(case),
-                Ok(NativeValue::Bool(false)) => {}
-                _ => return None,
+            if is_open(ctx, registry, case)? {
+                open.push(case);
             }
         }
         Some(open)
     }
 
-    /// Closes the cases that are open still, and tells which. Only for a player who should have none.
-    pub fn close_cases(&mut self, ctx: GameContext, registry: &NativeRegistry) -> Vec<i32> {
-        let open = self.left_open(ctx, registry).unwrap_or_default();
-        for &case in &open {
-            let _ = ctx.call(registry, hashes::DELETE_INCIDENT, &[NativeValue::Int(case)]);
-        }
-        open
+    /// Closes the cases that are open still, and tells which and whether the game took the call. Only
+    /// for a player who should have none.
+    pub fn close_cases(&self, ctx: GameContext, registry: &NativeRegistry) -> Vec<(i32, bool)> {
+        let is_left = |case: &i32| is_open(ctx, registry, *case) == Some(true);
+        let close = |case: i32| (case, ctx.call(registry, hashes::DELETE_INCIDENT, &[NativeValue::Int(case)]).is_ok());
+        self.cases.iter().copied().filter(is_left).map(close).collect()
     }
 
     /// Makes the police forget the player's crimes, what they look like and the vehicle they are in, or
@@ -228,6 +244,14 @@ impl Police {
     }
 }
 
+/// Whether this case still goes on, or `None` if the game did not say.
+fn is_open(ctx: GameContext, registry: &NativeRegistry, case: i32) -> Option<bool> {
+    match ctx.call(registry, hashes::IS_INCIDENT_VALID, &[NativeValue::Int(case), NativeValue::Bool(false)]) {
+        Ok(NativeValue::Bool(is_open)) => Some(is_open),
+        _ => None,
+    }
+}
+
 fn case_of(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle, force: u32, has_ended: bool) -> Option<i32> {
     let args = [NativeValue::Handle(player), NativeValue::Hash(force), NativeValue::Bool(has_ended)];
     match ctx.call(registry, hashes::GET_WANTED_INCIDENT_FOR_PED, &args) {
@@ -259,6 +283,7 @@ mod tests {
         assert!(clean().is_clean() && !clean().is_wanted());
         let wanted = [
             PoliceFile { wanted_level: Some(1), ..clean() },
+            PoliceFile { score: Some(450), ..clean() },
             PoliceFile { cases: vec![Some(-1), Some(7)], ..clean() },
             PoliceFile { left_open: Some(vec![4]), ..clean() },
             PoliceFile { pursuers: Some(2), ..clean() },
@@ -275,6 +300,7 @@ mod tests {
     fn what_the_game_did_not_answer_is_not_clean() {
         let unknown = [
             PoliceFile { wanted_level: None, ..clean() },
+            PoliceFile { score: None, ..clean() },
             PoliceFile { cases: vec![Some(-1), None], ..clean() },
             PoliceFile { cases: vec![], ..clean() },
             PoliceFile { left_open: None, ..clean() },
@@ -307,16 +333,42 @@ mod tests {
     }
 
     #[test]
+    fn a_case_that_is_over_is_forgotten_so_that_its_number_can_be_someone_elses() {
+        let mut police = Police::default();
+        [Some(4), Some(5), Some(6)].into_iter().for_each(|case| police.note_case(case));
+        police.drop_over(|case| match case {
+            4 => Some(false),
+            5 => Some(true),
+            _ => None,
+        });
+        assert_eq!(police.cases, [5, 6], "one the game says nothing about stays");
+    }
+
+    #[test]
+    fn someone_else_starts_with_a_clean_slate() {
+        let mut police = Police::default();
+        let (one, other) = (EntityHandle([1, 0]), EntityHandle([2, 0]));
+        police.is_about(one);
+        police.note_case(Some(4));
+        police.note_force(7);
+        police.is_about(one);
+        assert_eq!((police.cases.len(), police.forces.len()), (1, 3));
+        police.is_about(other);
+        assert_eq!((police.cases.len(), police.forces.len()), (0, 2));
+    }
+
+    #[test]
     fn forces_and_cases_are_noted_once_and_the_oldest_forgotten_first() {
         let mut police = Police::default();
         [Some(4), Some(5), Some(4), Some(-1), None].into_iter().for_each(|case| police.note_case(case));
         assert_eq!(police.cases, [4, 5]);
         (6..40).for_each(|case| police.note_case(Some(case)));
-        assert!(police.cases.len() == Police::MOST && police.cases.last() == Some(&39) && !police.cases.contains(&4));
+        assert!(police.cases.len() == Police::MOST_CASES && police.cases.last() == Some(&39) && !police.cases.contains(&4));
 
         [7, 7, 0].into_iter().for_each(|force| police.note_force(force));
-        assert_eq!(police.forces, [LAW, 7]);
+        assert_eq!(police.forces, [LAW, LOCAL, 7], "the local ones are asked even if they have no name");
         (10..60).for_each(|force| police.note_force(force));
-        assert!(police.forces.len() == Police::MOST && police.forces[0] == LAW, "all police are always asked");
+        assert_eq!(police.forces.len(), Police::MOST_FORCES);
+        assert_eq!(police.forces[..2], [LAW, LOCAL], "these are always asked");
     }
 }

@@ -78,7 +78,7 @@ pub mod hashes {
     pub const SET_VEHICLE_IS_WANTED: u64 = 0x61DE_A2C9_752A_9062;
     pub const DISCARD_CRIMES_OF_PED: u64 = 0x26C0_FED0_9E46_7C98;
     pub const END_LAW_RESPONSE_FOR_PED: u64 = 0x9016_459C_981F_F906;
-    /// Wipes what the police of an area (0: the one the ped is in) know of a ped: looks, face, weapon.
+    /// Wipes what these police (0: the local ones) know of a ped: looks, face, weapon.
     pub const CLEAR_PED_LAW_JURISDICTION: u64 = 0x0E31_A388_B191_3533;
     pub const CLEAR_CRIME_RECORD_FOR_PED: u64 = 0xDE5E_897C_7604_1647;
     pub const GET_RECOGNITION_STATE_FOR_PED_APPEARANCE: u64 = 0x1386_2361_F7FD_A81F;
