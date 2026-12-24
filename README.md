@@ -149,7 +149,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Other people's phone apps:** a mod that uses `larp_phone_host.dll` can charge your BuckMe account at any time, open on the phone or not. You get a card naming the app each time, but only install apps you trust.
 
-> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times; mail, truck and car delivery, rent and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and buying a business and collecting its daily rent works too; mail, truck and car delivery and the police delay have had little or no in-game testing. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
 > **Known issue:** pressing Space, Enter or A in the H4x0rsRus app while you stand next to a car on display at a dealership may also buy that car. Step away from the showroom first.
 
