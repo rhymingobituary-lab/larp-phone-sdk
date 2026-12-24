@@ -248,8 +248,7 @@ mod win_entry {
         pos: Point,
         timer_ms: u32,
     ) -> Vec<u32> {
-        // SAFETY: `player` is the live player ped, and the helpers were verified on install.
-        let incidents = unsafe { police_hooks::poll_player_wanted_incidents(player.0[0] as u32) };
+        let incidents = larp_native::police::open_cases(ctx, &rt.registry, player);
         st.mod_state.controller.sync_active(&incidents);
         if incidents.is_empty() {
             st.told.clear();
@@ -264,7 +263,7 @@ mod win_entry {
             None => MissionState::Unknown,
         };
         let is_major_crime = matches!(
-            ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Int(0)]),
+            ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]),
             Ok(NativeValue::Int(level)) if level >= MAJOR_CRIME_WANTED_LEVEL
         );
 
@@ -366,7 +365,7 @@ mod win_entry {
             Ok(NativeValue::Bool(true))
         );
 
-        // Poll live CWantedIncident slots and update PLAYER_PED_PTR for the 4 native detours.
+        // Tell the 4 native detours which of the player's incidents to hold police back from.
         if in_world {
             let held = held_incidents(ctx, rt, &mut st, ped, pos, timer_ms);
             police_hooks::set_held_incidents(if is_dead { &[] } else { &held });

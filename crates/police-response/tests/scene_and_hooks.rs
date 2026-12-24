@@ -4,7 +4,7 @@ use larp_police_response::controller::{Action, Gate, Point};
 use larp_police_response::gangs::{NearbyPed, RelationshipGroup};
 use larp_police_response::hooks::{
     apply_four_site_transaction, is_police_dispatch_type, HideoutExclusionZone,
-    INCIDENT_TYPE_WANTED,
+    is_held, INCIDENT_TYPE_WANTED,
 };
 use larp_police_response::mission::MissionState;
 use larp_police_response::scene::{SceneAction, SCENE_RESPONSE_WINDOW_MS};
@@ -104,4 +104,13 @@ fn four_site_police_hook_transaction_rolls_back_atomically_on_partial_failure() 
     assert_eq!(s2, [0x22u8; 16]);
     assert_eq!(s3, [0x33u8; 19]);
     assert_eq!(s4, [0x44u8; 16]);
+}
+
+#[test]
+fn only_the_players_own_cases_are_held() {
+    let held = [7, 9, 0];
+    assert!(is_held(INCIDENT_TYPE_WANTED, 7, held) && is_held(INCIDENT_TYPE_WANTED, 9, held));
+    assert!(!is_held(INCIDENT_TYPE_WANTED, 8, held), "someone else's");
+    assert!(!is_held(2, 7, held), "a fire or an injury");
+    assert!(!is_held(INCIDENT_TYPE_WANTED, 0, held), "an empty place is no case");
 }

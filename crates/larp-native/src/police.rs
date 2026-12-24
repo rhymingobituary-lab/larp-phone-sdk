@@ -252,6 +252,21 @@ fn is_open(ctx: GameContext, registry: &NativeRegistry, case: i32) -> Option<boo
     }
 }
 
+/// The cases the player is wanted for right now, by number.
+pub fn open_cases(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> Vec<u32> {
+    distinct_cases([LOCAL, LAW].map(|force| case_of(ctx, registry, player, force, false)))
+}
+
+fn distinct_cases(answers: impl IntoIterator<Item = Option<i32>>) -> Vec<u32> {
+    let mut cases = Vec::new();
+    for case in answers.into_iter().flatten().filter_map(|case| u32::try_from(case).ok()) {
+        if !cases.contains(&case) {
+            cases.push(case);
+        }
+    }
+    cases
+}
+
 fn case_of(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle, force: u32, has_ended: bool) -> Option<i32> {
     let args = [NativeValue::Handle(player), NativeValue::Hash(force), NativeValue::Bool(has_ended)];
     match ctx.call(registry, hashes::GET_WANTED_INCIDENT_FOR_PED, &args) {
@@ -312,6 +327,12 @@ mod tests {
         for file in unknown {
             assert!(!file.is_clean() && !file.is_wanted(), "{file:?}");
         }
+    }
+
+    #[test]
+    fn a_case_that_several_forces_are_on_is_one_case() {
+        assert_eq!(distinct_cases([Some(3), Some(3), Some(-1), None, Some(5)]), [3, 5]);
+        assert!(distinct_cases([Some(-1), None]).is_empty());
     }
 
     #[test]

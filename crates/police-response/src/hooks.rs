@@ -46,6 +46,11 @@ pub const fn is_police_dispatch_type(dispatch_type: i32) -> bool {
     ((POLICE_DISPATCH_TYPE_MASK >> (dispatch_type as u32)) & 1) != 0
 }
 
+/// Whether police are being held back from this incident. `0` in `held` is an empty place.
+pub fn is_held(incident_type: i32, id: u32, held: [u32; 3]) -> bool {
+    incident_type == INCIDENT_TYPE_WANTED && id != 0 && held.contains(&id)
+}
+
 /// Optional Rent Mod scripted gang hideout zone excluded from police-delay handling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HideoutExclusionZone {
@@ -93,26 +98,16 @@ pub mod live {
 
     use super::*;
 
-    const RVA_RESOLVE_PED_HANDLE: u32 = 0x051A_D2B0;
-    const EXPECTED_RESOLVE_PED_HANDLE: [u8; 12] = [
-        0x89, 0xCA, 0x81, 0xE2, 0xFF, 0xFF, 0x01, 0x00, 0x81, 0xFA, 0xFF, 0xFF,
-    ];
     const RVA_RESOLVE_INCIDENT_HANDLE: u32 = 0x00F3_71E0;
     const EXPECTED_RESOLVE_INCIDENT_HANDLE: [u8; 12] = [
         0x81, 0xF9, 0xFF, 0xFF, 0x01, 0x00, 0x74, 0x3D, 0x48, 0x8B, 0x15, 0xC9,
-    ];
-    const RVA_GET_WANTED_INCIDENT_SLOT: u32 = 0x00E4_F330;
-    const EXPECTED_GET_WANTED_INCIDENT_SLOT: [u8; 12] = [
-        0x56, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC3, 0x89, 0xD6, 0xE8,
     ];
     const TRIGGER_DISPATCH_BODY_LEN: usize = 53;
 
     const SERVICE_DISPATCH_TYPE_OFF: usize = 0x08;
     const ORDER_INCIDENT_HANDLE_OFF: usize = 0x88;
-    const INCIDENT_SUSPECT_HANDLE_OFF: usize = 0x2A78;
     const INCIDENT_TYPE_OFF: usize = 0x2B58;
     const INCIDENT_ID_OFF: usize = 0x2C2C;
-    const PED_ENTITY_ID_OFF: usize = 0x9C;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -129,14 +124,11 @@ pub mod live {
     type FnSpawnNewResources = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8);
     type FnDt8SpawnCruiser = unsafe extern "C" fn(*mut u8, *mut u8, i32, i32, *mut u8) -> u8;
     type FnTriggerDispatch = unsafe extern "C" fn(*mut u8, u8);
-    type FnResolvePedHandle = unsafe extern "C" fn(u32) -> *mut u8;
     type FnResolveIncidentHandle = unsafe extern "C" fn(u32) -> *mut u8;
-    type FnGetWantedIncidentSlot = unsafe extern "C" fn(u32, u32, u8) -> *mut u8;
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     /// Incidents police are being held back from; `0` is an empty place.
     static HELD_INCIDENTS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
-    static PLAYER_PED_PTR: AtomicUsize = AtomicUsize::new(0);
     static BLOCKED_TOTAL: AtomicU32 = AtomicU32::new(0);
 
     static ORIG_CAN_SPAWN_NOW: AtomicUsize = AtomicUsize::new(0);
@@ -144,9 +136,7 @@ pub mod live {
     static ORIG_DT8_SPAWN_CRUISER: AtomicUsize = AtomicUsize::new(0);
     static ORIG_TRIGGER_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 
-    static HELPER_RESOLVE_PED: AtomicUsize = AtomicUsize::new(0);
     static HELPER_RESOLVE_INCIDENT: AtomicUsize = AtomicUsize::new(0);
-    static HELPER_GET_WANTED_SLOT: AtomicUsize = AtomicUsize::new(0);
 
     /// Holds police back from exactly these incidents.
     pub fn set_held_incidents(incidents: &[u32]) {
@@ -159,72 +149,19 @@ pub mod live {
         BLOCKED_TOTAL.load(Ordering::Relaxed)
     }
 
-    /// Resolves the live `CPed*` from a 16-byte entity handle's low 32-bit pool handle and
-    /// updates `PLAYER_PED_PTR`. Returns active `CWantedIncident` IDs across slots 0..3.
-    ///
-    /// # Safety
-    /// Call on the game's script thread, with the pool handle of the live player ped.
-    pub unsafe fn poll_player_wanted_incidents(ped_pool_handle: u32) -> Vec<u32> {
-        let mut out = Vec::new();
-        let resolve_addr = HELPER_RESOLVE_PED.load(Ordering::Acquire);
-        let slot_addr = HELPER_GET_WANTED_SLOT.load(Ordering::Acquire);
-        if resolve_addr == 0 || slot_addr == 0 {
-            return out;
-        }
-        let resolve_ped: FnResolvePedHandle = unsafe { std::mem::transmute(resolve_addr) };
-        let ped = unsafe { resolve_ped(ped_pool_handle) };
-        PLAYER_PED_PTR.store(ped as usize, Ordering::Release);
-        if ped.is_null() {
-            return out;
-        }
-        let entity_id = unsafe { std::ptr::read_unaligned(ped.add(PED_ENTITY_ID_OFF) as *const u32) };
-        let get_slot: FnGetWantedIncidentSlot = unsafe { std::mem::transmute(slot_addr) };
-        for slot in 0..3u32 {
-            let inc = unsafe { get_slot(entity_id, slot, 0) };
-            if !inc.is_null() {
-                let inc_type = unsafe { std::ptr::read_unaligned(inc.add(INCIDENT_TYPE_OFF) as *const i32) };
-                if inc_type == INCIDENT_TYPE_WANTED {
-                    let inc_id = unsafe { std::ptr::read_unaligned(inc.add(INCIDENT_ID_OFF) as *const u32) };
-                    if inc_id != 0 {
-                        out.push(inc_id);
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    unsafe fn is_local_player_wanted_incident(incident: *mut u8) -> bool {
-        if incident.is_null() {
-            return false;
-        }
-        let inc_type = unsafe { std::ptr::read_unaligned(incident.add(INCIDENT_TYPE_OFF) as *const i32) };
-        if inc_type != INCIDENT_TYPE_WANTED {
-            return false;
-        }
-        let player_ptr = PLAYER_PED_PTR.load(Ordering::Acquire);
-        if player_ptr == 0 {
-            return false;
-        }
-        let resolve_addr = HELPER_RESOLVE_PED.load(Ordering::Acquire);
-        if resolve_addr == 0 {
-            return false;
-        }
-        let suspect = unsafe { std::ptr::read_unaligned(incident.add(INCIDENT_SUSPECT_HANDLE_OFF) as *const u32) };
-        let resolve_ped: FnResolvePedHandle = unsafe { std::mem::transmute(resolve_addr) };
-        let ped = unsafe { resolve_ped(suspect) };
-        !ped.is_null() && ped as usize == player_ptr
-    }
-
     unsafe fn should_block_incident(incident: *mut u8) -> bool {
-        ACTIVE.load(Ordering::Acquire)
-            && HELD_INCIDENTS.iter().any(|place| place.load(Ordering::Acquire) != 0)
-            && unsafe { is_local_player_wanted_incident(incident) }
-            && {
-                // SAFETY: the call above only accepts a live incident.
-                let id = unsafe { std::ptr::read_unaligned(incident.add(INCIDENT_ID_OFF) as *const u32) };
-                id != 0 && HELD_INCIDENTS.iter().any(|place| place.load(Ordering::Acquire) == id)
-            }
+        let held = HELD_INCIDENTS.each_ref().map(|place| place.load(Ordering::Acquire));
+        if incident.is_null() || !ACTIVE.load(Ordering::Acquire) || held == [0; 3] {
+            return false;
+        }
+        // SAFETY: the game passes a live incident here, or none.
+        let (incident_type, id) = unsafe {
+            (
+                std::ptr::read_unaligned(incident.add(INCIDENT_TYPE_OFF) as *const i32),
+                std::ptr::read_unaligned(incident.add(INCIDENT_ID_OFF) as *const u32),
+            )
+        };
+        is_held(incident_type, id, held)
     }
 
     unsafe extern "C" fn detour_can_spawn_now(incident: *mut u8) -> u8 {
@@ -334,22 +271,13 @@ pub mod live {
         Ok(tramp_buf as usize)
     }
 
-    /// Verifies all 3 helper RVAs and installs all 4 verified police dispatch detours.
+    /// Verifies the helper RVA and installs all 4 verified police dispatch detours.
     pub fn install_all(image: &GameImage) -> Result<(), HookError> {
         verify_all_police_sites(image)?;
-        let p_ped = image
-            .check(RVA_RESOLVE_PED_HANDLE, &EXPECTED_RESOLVE_PED_HANDLE)
-            .map_err(|_| HookError::SignatureMismatch { rva: RVA_RESOLVE_PED_HANDLE })?;
         let p_inc = image
             .check(RVA_RESOLVE_INCIDENT_HANDLE, &EXPECTED_RESOLVE_INCIDENT_HANDLE)
             .map_err(|_| HookError::SignatureMismatch { rva: RVA_RESOLVE_INCIDENT_HANDLE })?;
-        let p_slot = image
-            .check(RVA_GET_WANTED_INCIDENT_SLOT, &EXPECTED_GET_WANTED_INCIDENT_SLOT)
-            .map_err(|_| HookError::SignatureMismatch { rva: RVA_GET_WANTED_INCIDENT_SLOT })?;
-
-        HELPER_RESOLVE_PED.store(p_ped.as_ptr() as usize, Ordering::Release);
         HELPER_RESOLVE_INCIDENT.store(p_inc.as_ptr() as usize, Ordering::Release);
-        HELPER_GET_WANTED_SLOT.store(p_slot.as_ptr() as usize, Ordering::Release);
 
         let page = unsafe { VirtualAlloc(std::ptr::null_mut(), 4096, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE) } as *mut u8;
         if page.is_null() {
