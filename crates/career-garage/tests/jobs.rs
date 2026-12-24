@@ -73,7 +73,9 @@ fn all_five_jobs_run_complete_cycles_preserve_death_order_and_restore_outfit() {
             assert_ne!(s.active_target, before);
         }
         let _ = s.event(JobEvent::ArrivedPickup { game_time_secs: 30 });
-        let _ = s.event(JobEvent::CompletedStopOrDropoff { game_time_secs: 9_999 });
+        let parked_next = s.event(JobEvent::CompletedStopOrDropoff { game_time_secs: 9_999 });
+        assert_eq!(parked_next, [JobAction::ParkAndGetOut], "{job:?}");
+        assert_eq!(s.stage, ShiftStage::Returning);
         let late = s.event(JobEvent::LeftWorkVehicle);
         assert_eq!(late[0], JobAction::PayShift { job, on_time_stops: 0, late_stops: 1 });
     }
@@ -251,18 +253,22 @@ fn the_order_is_from_the_place_the_player_is_sent_to() {
 }
 
 #[test]
-fn food_is_handed_over_on_foot_so_the_player_is_not_told_to_park() {
+fn handing_over_food_starts_the_scooter_parking_leg_before_payout() {
     let saved = SavedCharacterAppearance { character_id: 1, outfit_snapshot: "casual_vice_01".into() };
-    for job in JobKind::ALL {
-        let (mut shift, _) = Shift::start(job, saved.clone(), 0, false).unwrap();
-        let _ = shift.event(JobEvent::ArrivedPickup { game_time_secs: 1 });
-        let mut last = Vec::new();
-        while shift.stage != ShiftStage::Returning {
-            last = shift.event(JobEvent::CompletedStopOrDropoff { game_time_secs: 2 });
-        }
-        assert_eq!(last.contains(&JobAction::ParkAndGetOut), job != JobKind::Food, "{job:?}");
-    }
-    assert_eq!(JobKind::Food.title(), "Food Delivery");
+    let (mut shift, _) = Shift::start(JobKind::Food, saved, 0, false).unwrap();
+    let _ = shift.event(JobEvent::ArrivedPickup { game_time_secs: 1 });
+    assert!(shift.event(JobEvent::LeftWorkVehicle).is_empty(), "getting off to carry the food is not the end");
+    let actions = shift.event(JobEvent::CompletedStopOrDropoff { game_time_secs: 2 });
+    assert_eq!(actions, [JobAction::ParkAndGetOut]);
+    assert_eq!(shift.stage, ShiftStage::Returning);
+
+    let mut park = larp_career_garage::park_up::ParkUp::new([0.0; 3], 100);
+    park.found([50.0, 0.0, 0.0]);
+    assert!(!park.may_be_paid(Some([0.0; 3]), 101));
+    assert!(park.may_be_paid(Some([50.0, 0.0, 0.0]), 102));
+    let done = shift.event(JobEvent::LeftWorkVehicle);
+    assert!(matches!(done[0], JobAction::PayShift { job: JobKind::Food, .. }));
+    assert!(shift.event(JobEvent::LeftWorkVehicle).is_empty(), "pay once");
 }
 
 #[test]
@@ -272,6 +278,9 @@ fn carrying_messages_fit_a_card() {
         messages::ORDER_DROPPED, messages::WALK_TO_DOOR, messages::CARRY_TO_DOOR,
         messages::DELIVER_FOOD, messages::GETTING_IN, messages::PASSENGER_LOST,
         messages::PARK_THE_TAXI,
+        messages::PARK_THE_SCOOTER,
+        messages::PARK_THE_DELIVERY_CAR,
+        messages::PARK_AND_GET_OFF,
     ] {
         assert!(larp_native::notify::fits_on_card(text), "{text}");
     }

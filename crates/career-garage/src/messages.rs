@@ -5,6 +5,9 @@ use larp_native::notify::fits_on_card;
 
 pub const PARK_AND_GET_OUT: &str = "All done. Park and get out to get paid";
 pub const PARK_THE_TAXI: &str = "Park the taxi to get paid";
+pub const PARK_THE_SCOOTER: &str = "Park the scooter to get paid";
+pub const PARK_THE_DELIVERY_CAR: &str = "Park the delivery car to get paid";
+pub const PARK_AND_GET_OFF: &str = "All done. Park and get off to get paid";
 pub const ENDED_EARLY: &str = "Shift ended. No pay.";
 pub const MISSION_ENDED: &str = "Mission on: shift ended, no pay";
 pub const END_SHIFT_FIRST: &str = "End your shift first";

@@ -96,7 +96,7 @@ impl VehicleCreateRequest {
             ground_offset: 0.0,
             flags,
             tuning: 0.0,
-            placement_radius: 3.0,
+            placement_radius: crate::hideouts::VEHICLE_PLACEMENT_RADIUS_M,
             reserved1: 0,
             mod_capacity: 9,
             mod_count: 0,
@@ -164,6 +164,7 @@ impl LiveVehicleSpawner {
             || !pos[2].is_finite()
             || pos[0].abs() >= 32_768.0
             || pos[1].abs() >= 32_768.0
+            || crate::hideouts::blocks_vehicle_placement(ctx, pos)
         {
             return SpawnSubmitResult::Refused;
         }

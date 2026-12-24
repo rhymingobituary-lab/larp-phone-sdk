@@ -1070,20 +1070,32 @@ mod win_entry {
         }
     }
 
-    /// Where the shift's taxi is, unless it is gone or a wreck.
-    fn taxi_position(ctx: GameContext, rt: &LiveRuntime, st: &LiveState) -> Option<[f32; 3]> {
-        let (taxi, model) = st.work_vehicle?;
-        if !is_live_vehicle(ctx, &rt.registry, taxi, model) || rt.props.is_some_and(|props| props.is_dead(ctx, taxi)) {
+    /// Where the shift's work vehicle is, unless it is gone or a wreck.
+    fn work_vehicle_position(ctx: GameContext, rt: &LiveRuntime, st: &LiveState) -> Option<[f32; 3]> {
+        let (vehicle, model) = st.work_vehicle?;
+        if !is_live_vehicle(ctx, &rt.registry, vehicle, model) || rt.props.is_some_and(|props| props.is_dead(ctx, vehicle)) {
             return None;
         }
-        let args = [NativeValue::Handle(taxi), NativeValue::Bool(true)];
+        let args = [NativeValue::Handle(vehicle), NativeValue::Bool(true)];
         match ctx.call(&rt.registry, hashes::GET_ENTITY_COORDS, &args) {
             Ok(NativeValue::Vec3(at)) => Some(at),
             _ => None,
         }
     }
 
-    /// After a ride, finds somewhere to leave the taxi and sends the player there.
+    fn work_is_scooter(st: &LiveState) -> bool {
+        st.work_vehicle.is_some_and(|(_, model)| model == crate::venues::vehicle_spec_for(crate::jobs::JobKind::Food).model_hash)
+    }
+
+    fn parking_message(st: &LiveState) -> &'static str {
+        match st.mod_state.active_shift.as_ref().map(|shift| shift.job) {
+            Some(crate::jobs::JobKind::Food) if work_is_scooter(st) => messages::PARK_THE_SCOOTER,
+            Some(crate::jobs::JobKind::Food) => messages::PARK_THE_DELIVERY_CAR,
+            _ => messages::PARK_THE_TAXI,
+        }
+    }
+
+    /// After a ride or delivery, finds somewhere to leave the work vehicle.
     fn drive_park_up(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, now_ms: i32) {
         let is_returning = st.mod_state.active_shift.as_ref().is_some_and(|s| s.stage == ShiftStage::Returning);
         let Some(mut park) = st.park_up.filter(|_| is_returning) else {
@@ -1094,16 +1106,16 @@ mod win_entry {
         if now_ms < st.next_park_look_ms || !ctx.has_script_handler() {
             return;
         }
-        let Some((taxi, (_, model))) = taxi_position(ctx, rt, st).zip(st.work_vehicle) else {
+        let Some((vehicle, (_, model))) = work_vehicle_position(ctx, rt, st).zip(st.work_vehicle) else {
             return;
         };
         st.next_park_look_ms = now_ms.saturating_add(PLACEMENT_RETRY_MS);
         if let Some(place) = st.park_place {
-            let is_taxi_near = (place.pos[0] - taxi[0]).hypot(place.pos[1] - taxi[1]) <= 15.0;
-            if is_taxi_near || !place.became_occupied(ctx, &rt.registry, rt.parking.as_ref()) {
+            let is_vehicle_near = (place.pos[0] - vehicle[0]).hypot(place.pos[1] - vehicle[1]) <= 15.0;
+            if is_vehicle_near || !place.became_unavailable(ctx, &rt.registry, rt.parking.as_ref()) {
                 return;
             }
-            rt.logger.info("the taxi's place was taken: looking for another");
+            rt.logger.info("the work vehicle's place was taken: looking for another");
             park.lost(now_ms);
             st.park_place = None;
         }
@@ -1111,20 +1123,24 @@ mod win_entry {
         if was_anywhere_fine {
             return;
         }
-        let found = parking::after_ride(
-            ctx, &rt.registry, rt.parking.as_ref(), park.dropoff, model, park.may_use_roadside(now_ms),
+        let scooter = work_is_scooter(st);
+        let half_length = if scooter { 1.2 } else { 3.0 };
+        let found = parking::after_dropoff(
+            ctx, &rt.registry, rt.parking.as_ref(), park.dropoff,
+            (model, half_length), park.may_use_roadside(now_ms),
         );
         if let Some(place) = found {
-            rt.logger.info(&format!("leave the taxi at {:.1?}, parking_bay={}", place.pos, place.is_parking_bay()));
+            rt.logger.info(&format!("leave the work vehicle at {:.1?}, parking_bay={}", place.pos, place.is_parking_bay()));
             park.found(place.pos);
             st.park_place = Some(place);
             set_marker(ctx, rt, st, place.pos, false);
-            post_note_from(rt, &venue_title(st), messages::PARK_THE_TAXI);
+            post_note_from(rt, &venue_title(st), parking_message(st));
         } else if park.is_anywhere_fine(now_ms) {
-            rt.logger.info("nowhere to leave the taxi: anywhere will do");
+            rt.logger.info("nowhere to leave the work vehicle: anywhere will do");
             clear_mission_nav(ctx, &rt.registry, st);
-            st.active_objective_label = messages::PARK_AND_GET_OUT.into();
-            post_note_from(rt, &venue_title(st), messages::PARK_AND_GET_OUT);
+            let text = if scooter { messages::PARK_AND_GET_OFF } else { messages::PARK_AND_GET_OUT };
+            st.active_objective_label = text.into();
+            post_note_from(rt, &venue_title(st), text);
         }
         st.park_up = Some(park);
     }
@@ -1241,13 +1257,19 @@ mod win_entry {
                 }
                 crate::shift::JobAction::ParkAndGetOut => {
                     clear_mission_nav(ctx, &rt.registry, st);
-                    let ride_to = st.mod_state.active_shift.as_ref().filter(|s| s.job == crate::jobs::JobKind::Taxi);
-                    if let Some(target) = ride_to.map(|s| s.active_target) {
-                        // Said once there is a place to send them to.
-                        st.park_up = Some(crate::park_up::ParkUp::new([target.x, target.y, target.z], now_ms));
+                    use crate::jobs::JobKind;
+                    let park_after = st.mod_state.active_shift.as_ref()
+                        .filter(|s| matches!(s.job, JobKind::Taxi | JobKind::Food));
+                    if let Some(shift) = park_after {
+                        let target = shift.active_target;
+                        let dropoff = st.food.as_ref().and_then(|food| food.door)
+                            .map_or([target.x, target.y, target.z], |door| door.pos);
+                        // Finish handling the order before the parking route takes over.
+                        leave_food(ctx, rt, st);
+                        st.park_up = Some(crate::park_up::ParkUp::new(dropoff, now_ms));
                         st.park_place = None;
                         st.next_park_look_ms = 0;
-                        st.active_objective_label = messages::PARK_THE_TAXI.into();
+                        st.active_objective_label = parking_message(st).into();
                     } else {
                         st.active_objective_label = messages::PARK_AND_GET_OUT.into();
                         post_note_from(rt, &venue_title(st), messages::PARK_AND_GET_OUT);
@@ -1341,6 +1363,9 @@ mod win_entry {
             return Some(door.pos);
         }
         let shift = st.mod_state.active_shift.as_ref()?;
+        if shift.stage == ShiftStage::Returning {
+            return st.park_place.map(|place| place.pos);
+        }
         matches!(shift.stage, ShiftStage::ToPickup | ShiftStage::ToDropoff { .. })
             .then(|| [shift.active_target.x, shift.active_target.y, shift.active_target.z])
     }
@@ -1753,7 +1778,7 @@ mod win_entry {
                         .active_shift
                         .as_ref()
                         .is_some_and(|s| s.stage == ShiftStage::Returning);
-                    let is_parked = st.park_up.is_none_or(|park| park.may_be_paid(taxi_position(ctx, rt, &st), now_ms));
+                    let is_parked = st.park_up.is_none_or(|park| park.may_be_paid(work_vehicle_position(ctx, rt, &st), now_ms));
                     // An unreadable bank waits too, so that the pay is not lost.
                     let left_event = (returning
                         && is_parked
@@ -1785,7 +1810,7 @@ mod win_entry {
         // Drive pending vehicle spawns via GTA VI's verified vehicle_create queue.
         let mut spawn = rt.spawner.zip(next_spawn(&mut st));
         if let Some((_, req)) = &mut spawn {
-            if req.placement.became_occupied(ctx, &rt.registry, rt.parking.as_ref()) {
+            if req.placement.became_unavailable(ctx, &rt.registry, rt.parking.as_ref()) {
                 let placement = st
                     .venue_stage
                     .as_mut()
@@ -1989,15 +2014,15 @@ mod win_entry {
                         status = Some(format!("{}, {} m", vs.venue.name, dist / 10 * 10));
                     } else if let Some(ref shift) = st.mod_state.active_shift {
                         let target = [shift.active_target.x, shift.active_target.y, shift.active_target.z];
-                        let to = destination(&st).unwrap_or(target);
-                        let dist = (player_pos[0] - to[0]).hypot(player_pos[1] - to[1]).round() as i32;
+                        let to = destination(&st).or_else(|| (shift.stage != ShiftStage::Returning).then_some(target));
+                        let dist = to.map(|to| (player_pos[0] - to[0]).hypot(player_pos[1] - to[1]).round() as i32);
                         let obj = if st.active_objective_label.is_empty() {
                             shift.job.title().to_string()
                         } else {
                             st.active_objective_label.clone()
                         };
-                        panel.subtitle = format!("{obj} ({dist}m)");
-                        status = Some(format!("{obj}, {} m", dist / 10 * 10));
+                        panel.subtitle = dist.map_or_else(|| obj.clone(), |dist| format!("{obj} ({dist}m)"));
+                        status = Some(dist.map_or_else(|| obj.clone(), |dist| format!("{obj}, {} m", dist / 10 * 10)));
                     }
                 }
                 let clock = PhoneScreenSnapshot::read_clock_hhmm(ctx, &rt.registry);

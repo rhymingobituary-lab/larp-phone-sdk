@@ -10,6 +10,7 @@
 //! - **Player waypoints** use `HUD::_SET_NEW_WAYPOINT_AT_COORD` (`0x43D5F41AED047FF0`) with its
 //!   audited 4-cell unpacked `(f32, f32, f32, i32)` ABI.
 
+use crate::hideouts::blocks_vehicle_placement;
 use crate::native::{hashes, NativeRegistry, NativeValue};
 use crate::tick::GameContext;
 use crate::vehicles::NearbyVehicles;
@@ -618,8 +619,13 @@ pub fn find_parking_spot(
     vehicles: &NearbyVehicles,
     is_allowed: impl Fn([f32; 3]) -> bool,
 ) -> Option<RoadsideSpot> {
-    let mut spots = roadside_spots(ctx, registry, around, &[25.0, 50.0, 80.0]);
-    spots.retain(|spot| is_allowed(spot.pos));
+    let rings: &[f32] = if blocks_vehicle_placement(ctx, around) {
+        &[25.0, 50.0, 80.0, 110.0, 135.0]
+    } else {
+        &[25.0, 50.0, 80.0]
+    };
+    let mut spots = roadside_spots(ctx, registry, around, rings);
+    spots.retain(|spot| !blocks_vehicle_placement(ctx, spot.pos) && is_allowed(spot.pos));
     let dist = |s: &RoadsideSpot| (s.pos[0] - around[0]).hypot(s.pos[1] - around[1]);
     spots.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
     first_usable(ctx, registry, &spots, half_length, vehicles)
@@ -640,6 +646,7 @@ pub fn find_delivery_spot(
     const HALF_LENGTH_M: f32 = 3.0;
     let mut ranked: Vec<_> = roadside_spots(ctx, registry, player_pos, &[75.0, 100.0, 125.0])
         .into_iter()
+        .filter(|s| !blocks_vehicle_placement(ctx, s.pos))
         .filter_map(|s| delivery_cost(&s, player_pos, facing_rad).map(|cost| (cost, s)))
         .collect();
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -651,7 +658,7 @@ pub fn find_delivery_spot(
             // Any free roadside nearby, but not where the player is standing.
             let dist = |s: &RoadsideSpot| (s.pos[0] - player_pos[0]).hypot(s.pos[1] - player_pos[1]);
             let mut near = roadside_spots(ctx, registry, player_pos, &[25.0, 50.0, 80.0]);
-            near.retain(|s| dist(s) >= 15.0);
+            near.retain(|s| dist(s) >= 15.0 && !blocks_vehicle_placement(ctx, s.pos));
             near.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
             first_usable(ctx, registry, &near, HALF_LENGTH_M, vehicles)
         })

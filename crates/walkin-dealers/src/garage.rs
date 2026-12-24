@@ -162,6 +162,38 @@ mod tests {
     }
 
     #[test]
+    fn my_garage_shows_catalog_types_for_existing_saves() {
+        use crate::catalog::{VehicleClass, BOATS_AND_AIRCRAFT};
+        use crate::ui::UiState;
+        use larp_native::phone_ui::PhoneScreenSnapshot;
+
+        let mut fleet = OwnedFleet::new();
+        let classes = [
+            (VehicleClass::Sports, "Sports"),
+            (VehicleClass::Motorcycle, "Motorcycle"),
+            (VehicleClass::Boat, "Boat"),
+            (VehicleClass::Helicopter, "Helicopter"),
+            (VehicleClass::Plane, "Plane"),
+        ];
+        for (class, _) in classes {
+            let &offer = VERIFIED_VEHICLES.iter()
+                .chain(BOATS_AND_AIRCRAFT)
+                .find(|offer| offer.class == class)
+                .unwrap();
+            fleet.record_purchase(offer, offer.price);
+        }
+        let mut previous_save = fleet.encode();
+        previous_save.push_str("car=400|old|deadbeef|Old model|Former Brand|100
+");
+        let reloaded = OwnedFleet::decode(&previous_save).unwrap();
+        let panel = UiState::my_garage(reloaded.cars(), 0, None);
+        let screen = PhoneScreenSnapshot::from_ui_panel(&panel, "12:00".into(), 0, vec![], 0);
+        let types: Vec<_> = screen.rows.iter().map(|row| row.badge.as_str()).collect();
+        assert_eq!(types, ["Sports", "Motorcycle", "Boat", "Helicopter", "Plane", "Unknown type"]);
+        assert_eq!(screen.rows[5].subtitle, "Former Brand");
+    }
+
+    #[test]
     fn owned_fleet_persists_unlimited_cars_across_reloads() {
         let dir = std::env::temp_dir().join(format!(
             "larp_walkin_dealers_fleet_test_{}",

@@ -9,22 +9,7 @@ use crate::settings::RaidSettings;
 /// Daily probability of a gang takeover when no takeover is active (5%).
 pub const DAILY_TAKEOVER_CHANCE: f64 = 0.05;
 
-/// Verified Leonida gang hideout zone where scripted boss fights suppress police response.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GangHideout {
-    pub id: u32,
-    pub gang_name: &'static str,
-    pub center: Point,
-    pub radius_m: f32,
-}
-
-pub const GANG_HIDEOUTS: &[GangHideout] = &[
-    GangHideout { id: 1, gang_name: "Vice Docks Crew", center: Point::new(820.0, -1480.0, 7.2), radius_m: 65.0 },
-    GangHideout { id: 2, gang_name: "Little Cuba Cartel", center: Point::new(-540.0, -760.0, 9.8), radius_m: 60.0 },
-    GangHideout { id: 3, gang_name: "Gellhorn Bikers", center: Point::new(-1980.0, 1020.0, 19.0), radius_m: 70.0 },
-    GangHideout { id: 4, gang_name: "Grassrivers Outlaws", center: Point::new(-1790.0, -610.0, 6.4), radius_m: 75.0 },
-    GangHideout { id: 5, gang_name: "Ambrosia Syndicate", center: Point::new(-740.0, 2120.0, 24.5), radius_m: 65.0 },
-];
+pub use larp_native::hideouts::{GangHideout, GANG_HIDEOUTS};
 
 /// Tag published while a scripted hideout boss fight is active so the separate police
 /// response mod excludes hideout combat while leaving normal police at business properties.
@@ -116,7 +101,7 @@ impl TakeoverManager {
         if !self.suspended_for_mission && t.phase == TakeoverPhase::HideoutBossActive {
             Some(PoliceExclusionTag {
                 hideout_id: t.hideout.id,
-                center: t.hideout.center,
+                center: Point::new(t.hideout.center[0], t.hideout.center[1], t.hideout.center[2]),
                 radius_m: t.hideout.radius_m,
                 active: true,
             })

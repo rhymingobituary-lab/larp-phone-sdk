@@ -795,20 +795,18 @@ mod win_entry {
         // Drive any pending async vehicle spawn (REQUEST_MODEL -> HAS_MODEL_LOADED -> submit).
         let mut spawn = rt.spawner.zip(st.pending_spawn.take());
         if let Some((_, req)) = &mut spawn {
-            if req.placement.became_occupied(ctx, &rt.registry, rt.parking.as_ref()) {
-                match parking::for_delivery(
-                    ctx, &rt.registry, rt.parking.as_ref(), player_coords, player_heading, req.model_hash,
-                ) {
-                    Some(placement) => {
+            if req.placement.became_unavailable(ctx, &rt.registry, rt.parking.as_ref()) {
+                match placement_near(ctx, rt, player_coords, player_heading, req.model_hash) {
+                    Ok(placement) => {
                         req.placement = placement;
                         if let Some(ds) = st.delivery_stage.as_mut() {
                             ds.pos = placement.pos;
                         }
                         st.pending_delivery_blip = Some(placement.pos);
                     }
-                    None => {
+                    Err(why) => {
                         end_delivery(&mut st);
-                        send_notice(rt, &mut st, NO_PARKING.into());
+                        send_notice(rt, &mut st, why.into());
                         spawn = None;
                     }
                 }
@@ -1199,35 +1197,9 @@ mod win_entry {
                     }
 
                     if st.mod_state.is_catalog_open() && st.phone_tab == TAB_GARAGE {
-                        let items = if cars.is_empty() {
-                            vec![larp_native::ui::UiItem {
-                                id: "empty_fleet".into(),
-                                label: "Nothing here yet".into(),
-                                detail: "What you buy is kept here, with free delivery".into(),
-                                enabled: false,
-                            }]
-                        } else {
-                            cars.iter()
-                                .map(|c| larp_native::ui::UiItem {
-                                    id: format!("owned_{}", c.id),
-                                    label: c.display_name.clone(),
-                                    detail: format!("{} | Free Delivery", c.brand),
-                                    enabled: true,
-                                })
-                                .collect()
-                        };
-                        custom_panel = Some(larp_native::ui::UiPanel {
-                            owner: ModNamespace::WalkInDealers,
-                            title: "My Garage".into(),
-                            subtitle: st
-                                .mod_state
-                                .last_toast
-                                .clone()
-                                .unwrap_or_else(|| "Free delivery - when you want, where you want!".into()),
-                            selected_index: st.fleet_selected.min(items.len().saturating_sub(1)),
-                            items,
-                            footer_hint: "Space: Deliver Here (Free) | Ctrl: Back".into(),
-                        });
+                        custom_panel = Some(UiState::my_garage(
+                            &cars, st.fleet_selected, st.mod_state.last_toast.as_deref(),
+                        ));
                     }
                 } else if st.phone_tab == TAB_DEALERS {
                     let dealers = st.mod_state.catalog.dealers().to_vec();

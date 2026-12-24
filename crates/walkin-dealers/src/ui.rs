@@ -2,7 +2,8 @@
 
 use larp_native::ui::{ModNamespace, UiFrame, UiItem, UiPanel};
 
-use crate::catalog::{DealerLocation, ModelOffer};
+use crate::catalog::{offer_of, DealerLocation, ModelOffer};
+use crate::garage::OwnedCar;
 use crate::purchase::{BuyError, DeliveryMode};
 
 /// Supported UI languages for walk-in dealerships.
@@ -16,6 +17,37 @@ pub enum Language {
 pub struct UiState;
 
 impl UiState {
+    pub fn my_garage(cars: &[OwnedCar], selected: usize, notice: Option<&str>) -> UiPanel {
+        let items = if cars.is_empty() {
+            vec![UiItem {
+                id: "empty_fleet".into(),
+                label: "Nothing here yet".into(),
+                detail: "What you buy is kept here, with free delivery".into(),
+                enabled: false,
+            }]
+        } else {
+            cars.iter()
+                .map(|car| {
+                    let class = offer_of(car.model_hash).map_or("Unknown type", |offer| offer.class.label());
+                    UiItem {
+                        id: format!("owned_{}", car.id),
+                        label: car.display_name.clone(),
+                        detail: format!("{} | {class}", car.brand),
+                        enabled: true,
+                    }
+                })
+                .collect()
+        };
+        UiPanel {
+            owner: ModNamespace::WalkInDealers,
+            title: "My Garage".into(),
+            subtitle: notice.unwrap_or("Free delivery - when you want, where you want!").into(),
+            selected_index: selected.min(items.len() - 1),
+            items,
+            footer_hint: "Space: Deliver Here (Free) | Ctrl: Back".into(),
+        }
+    }
+
     pub fn present_stand_prompt(
         dealer: &DealerLocation,
         offer: &ModelOffer,

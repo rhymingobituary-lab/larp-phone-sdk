@@ -2,6 +2,7 @@
 //! one row, as the game only lists the spaces it has a car for. Never one made up around a single car:
 //! those ended up on roads, indoors and in walls.
 
+use crate::hideouts::blocks_vehicle_placement;
 use crate::image::GameImage;
 use crate::native::{hashes, NativeRegistry, NativeSpec, NativeValue, ReturnKind};
 use crate::spaces::{Space, SpaceList, Standing, VehicleList};
@@ -110,9 +111,10 @@ impl VehiclePlacement {
         self.is_parking_bay
     }
 
-    /// Whether a vehicle has come to stand there since it was found.
-    pub fn became_occupied(self, ctx: GameContext, registry: &NativeRegistry, parking: Option<&Parking>) -> bool {
-        self.footprint.is_some_and(|ground| ground.is_taken(&all_vehicles(ctx, registry, parking).0) == Some(true))
+    /// Whether this spot has become blocked while waiting to park or submit a spawn.
+    pub fn became_unavailable(self, ctx: GameContext, registry: &NativeRegistry, parking: Option<&Parking>) -> bool {
+        blocks_vehicle_placement(ctx, self.pos)
+            || self.footprint.is_some_and(|ground| ground.is_taken(&all_vehicles(ctx, registry, parking).0) == Some(true))
     }
 }
 
@@ -266,6 +268,10 @@ pub fn for_craft(
     for (side, further) in ways_to_look() {
         let heading = heading_rad + side;
         let spot = ahead_of(player, heading, size.0 + CLEAR_OF_PLAYER_M + further);
+        if blocks_vehicle_placement(ctx, spot.pos) {
+            unfit += 1;
+            continue;
+        }
         if vehicles.is_near(spot.pos, size.0.max(size.1)) == Some(true) {
             taken += 1;
             continue;
@@ -363,7 +369,14 @@ pub fn for_job(
     search: &mut JobSearch,
     now_ms: i32,
 ) -> Result<VehiclePlacement, NoPlace> {
-    if let Some(bay) = find_bay(ctx, registry, parking, venue, player, half_length, FOR_JOB, search) {
+    // Some job venues themselves overlap hideouts. Keep the venue and look farther afield
+    // for the vehicle so the pickup can still proceed.
+    let reach = if blocks_vehicle_placement(ctx, venue) {
+        Reach { radius: 140.0, ..FOR_JOB }
+    } else {
+        FOR_JOB
+    };
+    if let Some(bay) = find_bay(ctx, registry, parking, venue, player, half_length, reach, search) {
         return Ok(VehiclePlacement::in_bay(bay));
     }
     let away = distance(venue, player);
@@ -624,19 +637,18 @@ const FOR_DELIVERY: Reach = Reach { radius: 110.0, from_player: 18.0, ideal: 55.
 /// Not beside the passenger who was just dropped off.
 const AFTER_RIDE: Reach = Reach { radius: 250.0, from_player: 40.0, ideal: 40.0 };
 
-/// Where to leave a taxi after the ride that ended at `dropoff`: the nearest free space a little way
-/// off, or if `may_use_roadside` the side of a road.
-pub fn after_ride(
+/// Where to leave a work vehicle after a ride or delivery: a free space a little way off,
+/// or a spot by the road once the parking search has had time to find a bay.
+pub fn after_dropoff(
     ctx: GameContext,
     registry: &NativeRegistry,
     parking: Option<&Parking>,
     dropoff: [f32; 3],
-    model_hash: u64,
+    (model_hash, half_length): (u64, f32),
     may_use_roadside: bool,
 ) -> Option<VehiclePlacement> {
-    const HALF_LENGTH_M: f32 = 3.0;
     let search = &mut JobSearch::default();
-    if let Some(bay) = find_bay(ctx, registry, parking, dropoff, dropoff, HALF_LENGTH_M, AFTER_RIDE, search) {
+    if let Some(bay) = find_bay(ctx, registry, parking, dropoff, dropoff, half_length, AFTER_RIDE, search) {
         return Some(VehiclePlacement::in_bay(bay));
     }
     if !may_use_roadside {
@@ -644,7 +656,7 @@ pub fn after_ride(
     }
     let (vehicles, _) = all_vehicles(ctx, registry, parking);
     crate::gps::find_delivery_spot(ctx, registry, dropoff, 0.0, model_hash, &vehicles)
-        .map(|(pos, heading_deg)| VehiclePlacement::at_roadside(pos, heading_deg, HALF_LENGTH_M))
+        .map(|(pos, heading_deg)| VehiclePlacement::at_roadside(pos, heading_deg, half_length))
 }
 
 /// A free space, as `reach` has it: one of the game's own, or a gap in a row of parked cars. One the
@@ -705,6 +717,9 @@ fn find_bay(
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     candidates.into_iter().find_map(|(_, bay, is_listed)| {
+        if blocks_vehicle_placement(ctx, bay.pos) {
+            return None;
+        }
         let usable = match bay.is_taken(&vehicles) {
             Some(false) if is_listed => usable_bay(ctx, registry, natives, bay),
             Some(false) => usable_gap(ctx, registry, natives, bay, &mut search.raised),
