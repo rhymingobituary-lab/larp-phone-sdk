@@ -24,6 +24,8 @@ const DRAW_AGAIN_MS: u64 = 250;
 const STILL_MS: u64 = 250;
 /// Money asked for before a standstill this long is not moved after it: another save may be loaded.
 const STALLED_MS: u64 = 1_000;
+/// How long an app may take to open after its tile was selected, before the phone is taken back.
+const ANSWER_MS: u64 = 2_000;
 /// How many money cards the game has not taken are kept to be tried again.
 const MAX_UNSAID: usize = 16;
 /// How many cards one app may have waiting.
@@ -186,6 +188,8 @@ struct State {
     last_request: u32,
     last_tick_ms: Option<u64>,
     waypoint: Option<WaypointLease>,
+    /// The app that has the phone without having opened, and since when.
+    unanswered: Option<(u8, u64)>,
 }
 
 #[derive(Default)]
@@ -204,6 +208,7 @@ impl HostService {
                 last_request: 0,
                 last_tick_ms: None,
                 waypoint: None,
+                unanswered: None,
             }),
             records: Mutex::new(None),
         }
@@ -404,7 +409,7 @@ impl HostService {
     /// Carries out what apps have asked for. Call from a validated script tick only.
     pub fn tick(&self, game: &impl Game, now_ms: u64) {
         let mut state = self.state();
-        let State { apps, balance, last_tick_ms, waypoint, .. } = &mut *state;
+        let State { apps, balance, last_tick_ms, waypoint, unanswered, .. } = &mut *state;
         let stalled = last_tick_ms.replace(now_ms).is_some_and(|last| now_ms.saturating_sub(last) > STALLED_MS);
         if apps.is_empty() {
             return;
@@ -461,6 +466,20 @@ impl HostService {
             if app.unsaid.front().is_some_and(|body| game.post_card(&app.name, body)) {
                 app.unsaid.pop_front();
             }
+        }
+        // Otherwise the phone would answer to no button for as long as it is up.
+        let silent = match focus {
+            PhoneFocus::App(handle) if !stalled && apps.get(&handle).is_some_and(|app| !app.wants_open()) => Some(handle),
+            _ => None,
+        };
+        *unanswered = silent.map(|handle| match *unanswered {
+            Some((before, since)) if before == handle => (handle, since),
+            _ => (handle, now_ms),
+        });
+        if let Some((handle, _)) = unanswered.take_if(|(_, since)| now_ms.saturating_sub(*since) >= ANSWER_MS) {
+            game.log(&format!("app {handle} was selected but did not open: back to the home screen"));
+            game.set_app_open(handle, false);
+            focus = game.phone_focus();
         }
         let sdk_focused = match focus {
             PhoneFocus::Home => false,

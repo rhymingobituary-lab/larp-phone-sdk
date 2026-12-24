@@ -448,6 +448,44 @@ fn a_marker_the_map_shows_late_still_belongs_to_the_app() {
 }
 
 #[test]
+fn a_marker_that_never_shows_does_not_keep_other_apps_waiting() {
+    let (host, app) = host_with_app();
+    let other = host.register("Pizza Club", || 7);
+    let game = FakeGame::default();
+    game.map_is_slow.set(true);
+    game.launch(&host, app);
+    host.tick(&game, 0);
+    host.request_waypoint(app, Some(MEETUP));
+    for i in 1..200 {
+        host.tick(&game, i * 16);
+    }
+    game.map_is_slow.set(false);
+    host.set_app_open(app, false);
+    host.tick(&game, 3_300);
+    game.launch(&host, other);
+    host.tick(&game, 3_316);
+    let set = host.request_waypoint(other, Some(MEETUP));
+    host.tick(&game, 3_332);
+    assert_eq!(host.waypoint_status(other, set), WaypointStatus::Done);
+}
+
+#[test]
+fn an_app_that_never_opens_gives_the_phone_back() {
+    let (host, app) = host_with_app();
+    let game = FakeGame::default();
+    // Select was pressed on its tile, but the app never heard of it.
+    game.phone_owner.set(Some(app));
+    host.tick(&game, 0);
+    host.tick(&game, 1_000);
+    assert_eq!(game.phone_focus(), PhoneFocus::App(app), "it gets some time to answer");
+    host.tick(&game, 1_900);
+    host.tick(&game, 2_100);
+    assert_eq!(game.phone_focus(), PhoneFocus::Home);
+    host.tick(&game, 2_116);
+    assert!(!game.focus.get(), "the buttons are free again");
+}
+
+#[test]
 fn a_marker_set_while_the_apps_is_not_shown_yet_is_the_players() {
     const NEW: [f32; 3] = [-700.0, 90.0, 5.0];
     let (host, app) = host_with_app();

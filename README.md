@@ -149,7 +149,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Other people's phone apps:** a mod that uses `larp_phone_host.dll` can charge your BuckMe account at any time, open on the phone or not. You get a card naming the app each time, but only install apps you trust.
 
-> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and mail jobs, buying a business and collecting its daily rent work too. The truck job's trailer, the garage remembering how you left a vehicle, app waypoints and car delivery are new or untested in game. The police delay has not been seen to hold anyone back in our logs so far. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and mail jobs, buying a business and collecting its daily rent work too. The truck job's trailer, being paid for a truck delivery, the garage remembering how you left a vehicle, app waypoints and car delivery are new or untested in game. The police delay has not been seen to hold anyone back in our logs so far. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
 > **Showroom controls:** This build suspends walk-in showroom controls while the phone is up. Update `larp_walkin_dealers.dll` to get this change.
 
@@ -174,7 +174,9 @@ The truck waits with a trailer already hitched. At the destination, stop and unh
 
 ### My Garage
 
-Get out of a vehicle that **Leonida Super Autos** delivered to you, and its parts are remembered for the next time it is delivered. A vehicle that was out in the world when you loaded a save is not followed until it has been delivered again.
+Get out of a vehicle that **Leonida Super Autos** delivered to you, and its parts are remembered and fitted again the next time it is delivered. Parts you had taken off come back. A vehicle that was out in the world when you loaded a save is not followed until it has been delivered again.
+
+### BuckMe Foreclosures
 
 In **BuckMe Foreclosures**, select **Route** from **For Sale** to set a waypoint. When you walk up to an unowned listing, press **Up Arrow** while the sale notification is on screen to open **Nearby** with the property selected. Select **Buy**, then select **Confirm** to purchase it. You can also open **Nearby** directly from the phone app.
 

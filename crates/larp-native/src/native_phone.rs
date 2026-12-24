@@ -193,14 +193,11 @@ fn claim_phone_owner(owner: &AtomicU8, handle: u8) -> bool {
     }
 }
 
-/// The app that Select opens: the selected one, or without any the one whose tile it was pressed on.
-/// After a page turn the game does not always say which tile is selected.
+/// The app that Select opens when no tile is known to be selected, as may be after a page turn: ours
+/// if it was pressed on one of our tiles.
 #[cfg(any(windows, test))]
-fn app_to_launch(selected: u32, tile: Option<u32>, on_page: &[u32]) -> Option<u32> {
-    if selected != 0 {
-        return Some(selected);
-    }
-    tile.filter(|id| on_page.contains(id))
+fn app_on_tile(tile: Option<u32>, showing: &[u32]) -> Option<u32> {
+    tile.filter(|id| showing.contains(id))
 }
 
 /// Process-local C-ABI handle stored in [`OwnedTickHub::native_phone_ptr`].
@@ -577,7 +574,7 @@ mod platform {
         InitMutexGuard(h)
     }
 
-    /// Seconds since the phone was hooked, to tell quick presses from ones long after another.
+    /// Seconds since the first line of this log, to tell quick presses from ones long after another.
     fn uptime() -> f32 {
         static START: OnceLock<std::time::Instant> = OnceLock::new();
         START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
@@ -615,9 +612,17 @@ mod platform {
         let tile = tile_at(state, home, index);
         let selected = state.focus.lock().map(|focus| (focus.app_id, focus.slot)).ok();
         let page = state.pages.lock().map(|pages| pages.page_index + 1).ok();
-        trace_log(&format!(
-            "ignored ({why}): event={kind:#010x} slot={index} param={param:#010x} tile={tile:#010x?} selected={selected:x?} page={page:?}"
-        ));
+        let line = format!(
+            "ignored ({why}): event={kind:#010x} slot={index} param={param:#010x} tile={tile:x?} selected={selected:x?} page={page:?}"
+        );
+        // An event that stays in the queue is seen every frame.
+        static LAST: Mutex<(String, f32)> = Mutex::new((String::new(), 0.0));
+        const SAME_AGAIN_S: f32 = 1.0;
+        let Ok(mut last) = LAST.lock() else { return };
+        if last.0 != line || uptime() - last.1 >= SAME_AGAIN_S {
+            trace_log(&line);
+            *last = (line, uptime());
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -3171,17 +3176,17 @@ mod platform {
                 Err(_) => return,
             };
             if focus.app_id == 0 {
-                let on_page: Vec<(u32, u8)> = state
+                let showing: Vec<(u32, u8)> = state
                     .apps
                     .lock()
                     .map(|apps| apps.iter().filter(|a| a.added).map(|a| (a.app_id, a.handle)).collect())
                     .unwrap_or_default();
-                let ids: Vec<u32> = on_page.iter().map(|app| app.0).collect();
+                let ids: Vec<u32> = showing.iter().map(|app| app.0).collect();
                 let tile = tile_at(state, home, ev_index);
-                if let Some(id) = app_to_launch(0, tile, &ids) {
+                if let Some(id) = app_on_tile(tile, &ids) {
                     trace_log(&format!("no tile was selected: opening the one at slot={ev_index}"));
                     focus.app_id = id;
-                    focus.ns_tag = on_page.iter().find(|app| app.0 == id).map_or(0, |app| app.1);
+                    focus.ns_tag = showing.iter().find(|app| app.0 == id).map_or(0, |app| app.1);
                 }
             }
             if focus.app_id != 0 {
@@ -3887,10 +3892,9 @@ mod tests {
     #[test]
     fn select_opens_the_tile_it_is_on_even_if_no_selection_was_told() {
         let ours = [0x5641_0004, 0x5641_0009];
-        assert_eq!(app_to_launch(0x5641_0009, Some(0x5641_0004), &ours), Some(0x5641_0009), "the selected one first");
-        assert_eq!(app_to_launch(0, Some(0x5641_0004), &ours), Some(0x5641_0004));
-        assert_eq!(app_to_launch(0, Some(0x1234), &ours), None, "one of the game's own tiles");
-        assert_eq!(app_to_launch(0, None, &ours), None);
+        assert_eq!(app_on_tile(Some(0x5641_0004), &ours), Some(0x5641_0004));
+        assert_eq!(app_on_tile(Some(0x1234), &ours), None, "one of the game's own tiles");
+        assert_eq!(app_on_tile(None, &ours), None);
     }
 
     #[test]

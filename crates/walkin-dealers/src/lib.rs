@@ -383,7 +383,7 @@ mod win_entry {
     use std::sync::{Mutex, OnceLock};
 
     use super::*;
-    use crate::looks::Looks;
+    use crate::looks::{Looks, Refit, RefitStep};
     use crate::seat::{Seat, SeatChange};
     use larp_native::bank::LiveBank;
     use larp_native::input::{sample_live_key_mask, InputArbiter, InputTracker};
@@ -429,7 +429,7 @@ mod win_entry {
     struct Redress {
         car: Delivered,
         at_ms: i32,
-        is_done: bool,
+        refit: Refit,
     }
 
     struct DeliveryStage {
@@ -601,7 +601,7 @@ mod win_entry {
         looks: Looks,
         /// The vehicles of the fleet that were brought to the player since the game was loaded.
         delivered: Vec<Delivered>,
-        redress: Option<Redress>,
+        redress: Vec<Redress>,
         seat: Seat,
         /// The parts of the delivered vehicle the player got in, if they could be read.
         parts_before: Option<Vec<u32>>,
@@ -629,34 +629,39 @@ mod win_entry {
 
     /// Keeps the look of a delivered vehicle when the player gets out of it, and puts the one it was
     /// left with back on a new one.
-    fn follow_looks(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, ped: EntityHandle, save_id: SaveIdentity, now_ms: i32) {
+    fn follow_looks(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, ped: EntityHandle, now_ms: i32) {
+        let save_id = SaveIdentity { slot: 1, generation: 1 };
         let Some(parts) = rt.parts.as_ref().filter(|_| ctx.has_script_handler()) else {
             return;
         };
         let is_live = |car: &Delivered| is_live_vehicle(ctx, &rt.registry, car.vehicle, car.model_hash);
-        if let Some(mut car) = st.redress.take_if(|car| now_ms >= car.at_ms) {
-            if let (true, Some(kept), Some(now)) =
-                (is_live(&car.car), st.looks.of(car.car.id), parts.on(ctx, car.car.vehicle))
-            {
-                let missing = PartsChange::between(&now, kept);
-                rt.logger.info(&format!(
-                    "look of car {}: {} parts now, {} kept; {} {:08x?}, not kept {:08x?}",
-                    car.car.id, now.len(), kept.len(),
-                    if car.is_done { "still missing" } else { "fitting" }, missing.fitted, missing.taken_off
-                ));
-                if !car.is_done {
-                    for &part in &missing.fitted {
-                        let args = [NativeValue::Handle(car.car.vehicle), NativeValue::Uint(part), NativeValue::Bool(false)];
+        let (due, later) = std::mem::take(&mut st.redress).into_iter().partition(|next: &Redress| now_ms >= next.at_ms);
+        st.redress = later;
+        for mut next in due {
+            let car = next.car;
+            if !is_live(&car) {
+                continue;
+            }
+            let now = parts.on(ctx, car.vehicle);
+            let step = next.refit.step(st.looks.of(car.id), now.as_deref());
+            rt.logger.info(&format!("look of car {}: {step:08x?} ({:?} parts now)", car.id, now.map(|now| now.len())));
+            match step {
+                RefitStep::Done => continue,
+                // No longer followed, so that its kept look stays as it is.
+                RefitStep::GiveUp => {
+                    st.delivered.retain(|other| other.id != car.id);
+                    continue;
+                }
+                RefitStep::Wait => {}
+                RefitStep::Fit(missing) => {
+                    for part in missing {
+                        let args = [NativeValue::Handle(car.vehicle), NativeValue::Uint(part), NativeValue::Bool(false)];
                         let _ = ctx.call(&rt.registry, hashes::SET_VEHICLE_MOD_ADD, &args);
                     }
-                    // Looked at once more, for the log.
-                    (car.is_done, car.at_ms) = (true, now_ms.saturating_add(REDRESS_MS));
-                    st.redress = Some(car);
-                } else if !missing.fitted.is_empty() {
-                    // Not to be followed, or the look it could not be given would be lost for good.
-                    st.delivered.retain(|other| other.id != car.car.id);
                 }
             }
+            next.at_ms = now_ms.saturating_add(REDRESS_MS);
+            st.redress.push(next);
         }
 
         let args = [NativeValue::Handle(ped), NativeValue::Bool(false)];
@@ -671,7 +676,7 @@ mod win_entry {
                 }
                 SeatChange::GotOut(vehicle) => {
                     let before = st.parts_before.take();
-                    let is_plain_yet = |car: &Delivered| st.redress.as_ref().is_some_and(|next| next.car.id == car.id);
+                    let is_plain_yet = |car: &Delivered| st.redress.iter().any(|next| next.car.id == car.id);
                     let Some(car) = mine(vehicle).filter(|car| !is_plain_yet(car)) else {
                         continue;
                     };
@@ -763,7 +768,7 @@ mod win_entry {
         }
 
         if in_world && is_playing && !is_dead {
-            follow_looks(ctx, rt, &mut st, ped_handle, SaveIdentity { slot: 1, generation: 1 }, now_ms);
+            follow_looks(ctx, rt, &mut st, ped_handle, now_ms);
         }
 
         // Place clean pause-map dealership icons (BLIP_STYLE_SAFEHOUSE + BLIP_CAR sprite)
@@ -886,7 +891,8 @@ mod win_entry {
                 // One that was brought before stays as it is, and is no longer the one to go by.
                 st.delivered.retain(|other| other.id != car.id);
                 st.delivered.push(car);
-                st.redress = Some(Redress { car, at_ms: now_ms.saturating_add(REDRESS_MS), is_done: false });
+                st.redress.retain(|next| next.car.id != car.id);
+                st.redress.push(Redress { car, at_ms: now_ms.saturating_add(REDRESS_MS), refit: Refit::default() });
             }
             if no_place && end_delivery(&mut st).is_some() {
                 send_notice(rt, &mut st, NO_PARKING.into());
@@ -1613,7 +1619,7 @@ mod win_entry {
                 store,
                 looks,
                 delivered: Vec::new(),
-                redress: None,
+                redress: Vec::new(),
                 seat: Seat::default(),
                 parts_before: None,
             }),

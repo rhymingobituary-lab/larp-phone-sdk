@@ -27,9 +27,19 @@ pub(crate) struct WaypointLease {
     handle: u8,
     marked: [f32; 3],
     previous: Option<[f32; 3]>,
-    /// What was on the map when it was marked, until the map shows the new marker.
-    waiting_over: Option<Option<[f32; 3]>>,
+    unseen: Option<Unseen>,
 }
+
+/// A marker the map does not show yet.
+#[derive(Clone, Copy)]
+struct Unseen {
+    /// What was on the map when it was marked.
+    before: Option<[f32; 3]>,
+    looks_left: u16,
+}
+
+/// How many looks at the map a new marker may take to show, at one a tick.
+const LOOKS_FOR_NEW: u16 = 120;
 
 impl WaypointLease {
     fn matches(self, on_map: Option<[f32; 3]>) -> bool {
@@ -43,15 +53,19 @@ impl WaypointLease {
             return;
         };
         if current.matches(on_map) {
-            current.waiting_over = None;
+            current.unseen = None;
             return;
         }
-        let is_as_before = current.waiting_over.is_some_and(|before| match (before, on_map) {
-            (Some(before), Some(now)) => waypoint_matches(before, now),
-            (_, None) => true,
-            (None, Some(_)) => false,
+        let may_still_show = current.unseen.as_mut().is_some_and(|unseen| {
+            unseen.looks_left = unseen.looks_left.saturating_sub(1);
+            let is_as_before = match (unseen.before, on_map) {
+                (Some(before), Some(now)) => waypoint_matches(before, now),
+                (_, None) => true,
+                (None, Some(_)) => false,
+            };
+            is_as_before && unseen.looks_left > 0
         });
-        if !is_as_before {
+        if !may_still_show {
             *lease = None;
         }
     }
@@ -78,7 +92,8 @@ impl WaypointLease {
             if !game.write_waypoint(Step::Set(marked)) {
                 return WaypointStatus::Refused;
             }
-            *lease = Some(Self { handle, marked, previous, waiting_over: Some(on_map) });
+            let unseen = Some(Unseen { before: on_map, looks_left: LOOKS_FOR_NEW });
+            *lease = Some(Self { handle, marked, previous, unseen });
         } else if let Some(current) = lease {
             let step = current.previous.map_or(Step::Clear, Step::Set);
             if !game.write_waypoint(step) {

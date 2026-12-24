@@ -22,6 +22,8 @@ pub const PASSENGER_LOST: &str = "Passenger lost. Ride over, no pay";
 pub const UNHITCH: &str = "Stop and unhitch: E / D-pad Right";
 pub const TRAILER_OFF: &str = "Trailer came off. Back up, press E";
 pub const TRAILER_ON: &str = "Trailer hitched. Carry on";
+pub const TRUCK_LOST: &str = "Truck lost. Job over, no pay";
+pub const NO_TRAILER: &str = "Leave the trailer. Drive on";
 pub const TRAILER_LOST: &str = "Trailer lost. Job over, no pay";
 pub const NO_PARKING_YET: &str = "No free parking yet. Please wait";
 

@@ -62,9 +62,66 @@ impl Looks {
     }
 }
 
+/// Fitting the kept parts to a vehicle that was just delivered, one look at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refit {
+    unread: u8,
+    is_fitted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefitStep {
+    /// The parts could not be read: look again.
+    Wait,
+    /// Fit these, then look again.
+    Fit(Vec<u32>),
+    Done,
+    /// It cannot be given its look, so what it looks like now must not replace the one that is kept.
+    GiveUp,
+}
+
+impl Refit {
+    pub fn step(&mut self, kept: Option<&[u32]>, now: Option<&[u32]>) -> RefitStep {
+        const MOST_UNREAD: u8 = 4;
+        let Some(kept) = kept else {
+            return RefitStep::Done;
+        };
+        let Some(now) = now else {
+            self.unread += 1;
+            return if self.unread < MOST_UNREAD { RefitStep::Wait } else { RefitStep::GiveUp };
+        };
+        let missing = PartsChange::between(now, kept).fitted;
+        if missing.is_empty() {
+            RefitStep::Done
+        } else if std::mem::replace(&mut self.is_fitted, true) {
+            RefitStep::GiveUp
+        } else {
+            RefitStep::Fit(missing)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_is_fitted_once_and_then_checked() {
+        let mut refit = Refit::default();
+        assert_eq!(refit.step(Some(&[1, 2]), Some(&[1])), RefitStep::Fit(vec![2]));
+        assert_eq!(refit.clone().step(Some(&[1, 2]), Some(&[1, 2, 9])), RefitStep::Done);
+        assert_eq!(refit.step(Some(&[1, 2]), Some(&[1])), RefitStep::GiveUp, "the game would not have it");
+        assert_eq!(Refit::default().step(None, Some(&[1])), RefitStep::Done, "it never had one");
+    }
+
+    #[test]
+    fn parts_that_cannot_be_read_are_looked_for_again_but_not_forever() {
+        let mut refit = Refit::default();
+        for _ in 0..3 {
+            assert_eq!(refit.step(Some(&[1]), None), RefitStep::Wait);
+        }
+        assert_eq!(refit.step(Some(&[1]), None), RefitStep::GiveUp);
+    }
 
     const HOME: SaveIdentity = SaveIdentity { slot: 1, generation: 1 };
 
