@@ -271,23 +271,37 @@ fn most_stars(solid: Option<i32>, of_cases: impl IntoIterator<Item = Option<i32>
     of_cases.into_iter().fold(solid, |most, stars| Some(most?.max(stars?)))
 }
 
-/// What the game writes about a case, 0x66 bytes of it.
+/// Where the game writes about a case. As with all structs of its scripts it steps over a header of 8
+/// bytes, and what follows has to be on a boundary of 16.
 #[repr(C, align(16))]
-struct CaseInfo([i32; 32]);
+struct CaseInfo {
+    _before: u64,
+    header: u64,
+    /// 0x66 bytes of it are used.
+    fields: [i32; 28],
+}
 
 impl CaseInfo {
-    const fn stars(&self) -> i32 {
-        self.0[0x44 / 4]
+    const fn new() -> Self {
+        Self { _before: 0, header: 0, fields: [0; 28] }
+    }
+
+    fn for_the_game(&mut self) -> u64 {
+        // Made from the whole, as the game writes beyond the header.
+        &raw mut *self as u64 + std::mem::offset_of!(Self, header) as u64
+    }
+
+    fn stars(&self) -> i32 {
+        // SAFETY: a field of `self`, which the game wrote through a pointer.
+        unsafe { std::ptr::read_volatile(&raw const self.fields[0x44 / 4]) }
     }
 }
 
 fn stars_of(ctx: GameContext, registry: &NativeRegistry, case: u32) -> Option<i32> {
-    let mut info = CaseInfo([0; 32]);
+    let mut info = CaseInfo::new();
     let or_unknown = NativeValue::Bool(true);
-    let args = [NativeValue::Int(i32::try_from(case).ok()?), NativeValue::U64(&raw mut info as u64), or_unknown];
+    let args = [NativeValue::Int(i32::try_from(case).ok()?), NativeValue::U64(info.for_the_game()), or_unknown];
     let asked = ctx.call(registry, hashes::GET_WANTED_INCIDENT_INFO, &args);
-    // SAFETY: the native wrote `info` through the pointer above, if it knows the case.
-    let info = unsafe { std::ptr::read_volatile(&raw const info) };
     (asked == Ok(NativeValue::Bool(true))).then(|| info.stars())
 }
 
@@ -392,10 +406,16 @@ mod tests {
 
     #[test]
     fn the_stars_are_read_from_where_the_game_puts_them() {
-        let mut info = CaseInfo([0; 32]);
-        info.0[0x44 / 4] = 2;
+        // The game steps over 8 bytes and then writes 16 at a time, 0x66 bytes in all. It crashes
+        // unless what comes after those 8 is on a boundary of 16.
+        let mut info = CaseInfo::new();
+        let start = &raw const info as usize;
+        let given = info.for_the_game() as usize;
+        assert_eq!((given + 8) % 16, 0);
+        assert!(given >= start && given + 8 + 0x70 <= start + std::mem::size_of::<CaseInfo>());
+        // SAFETY: within `info`, as was just seen.
+        unsafe { std::ptr::write_unaligned((given + 8 + 0x44) as *mut i32, 2) };
         assert_eq!(info.stars(), 2);
-        assert!(std::mem::size_of::<CaseInfo>() >= 0x66 && std::mem::align_of::<CaseInfo>() == 16);
     }
 
     #[test]
