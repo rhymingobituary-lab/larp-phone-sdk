@@ -188,9 +188,9 @@ mod tests {
         let reloaded = OwnedFleet::decode(&previous_save).unwrap();
         let panel = UiState::my_garage(reloaded.cars(), 0, None);
         let screen = PhoneScreenSnapshot::from_ui_panel(&panel, "12:00".into(), 0, vec![], 0);
-        let types: Vec<_> = screen.rows.iter().map(|row| row.badge.as_str()).collect();
+        let types: Vec<_> = screen.rows.iter().map(|row| row.subtitle.as_str()).collect();
         assert_eq!(types, ["Sports", "Motorcycle", "Boat", "Helicopter", "Plane", "Unknown type"]);
-        assert_eq!(screen.rows[5].subtitle, "Former Brand");
+        assert!(screen.rows.iter().all(|row| row.badge == "Free Delivery"));
     }
 
     #[test]

@@ -32,7 +32,7 @@ impl UiState {
                     UiItem {
                         id: format!("owned_{}", car.id),
                         label: car.display_name.clone(),
-                        detail: format!("{} | {class}", car.brand),
+                        detail: format!("{class} | Free Delivery"),
                         enabled: true,
                     }
                 })
