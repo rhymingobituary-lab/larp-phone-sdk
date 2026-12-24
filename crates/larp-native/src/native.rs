@@ -90,6 +90,7 @@ pub mod hashes {
     pub const RESET_ENTITY_LAW_RECORDS_FOR_FACTION: u64 = 0x2664_1DC3_3E7A_3E2C;
     pub const GET_EVASION_STATE_FOR_PED: u64 = 0x336F_F3B1_61B9_577A;
     pub const GET_WANTED_INCIDENT_FOR_PED: u64 = 0xC608_3B9E_AAA4_6238;
+    pub const GET_WANTED_INCIDENT_INFO: u64 = 0x0D1C_6CB3_3404_B6AE;
     pub const IS_INCIDENT_VALID: u64 = 0x2BED_DB95_C60D_4E45;
     pub const DELETE_INCIDENT: u64 = 0x9551_F511_A302_F0F2;
     pub const SET_PLAYER_WANTED_LEVEL: u64 = 0x88C9_7E5E_37D8_2C5F;
@@ -832,6 +833,14 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x65],
         arg_slots: 4, // ped (2) + police + also ended ones
         return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_WANTED_INCIDENT_INFO,
+        name: "LAW::_GET_WANTED_INCIDENT_INFO",
+        rva: 0x03E8_81F0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x3D, 0x48],
+        arg_slots: 3, // case + pointer to 0x66 bytes + also those of an unknown suspect
+        return_kind: ReturnKind::Bool,
     },
     NativeSpec {
         hash: hashes::IS_INCIDENT_VALID,

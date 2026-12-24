@@ -27,6 +27,7 @@ fn knows_player_args(player: EntityHandle, police: u32) -> [NativeValue; 6] {
 /// What the police have on the player. `None` is what the game did not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoliceFile {
+    /// Hollow stars too, for when they do not know that it was the player.
     pub wanted_level: Option<i32>,
     pub score: Option<i32>,
     /// The case each force is on, or -1.
@@ -108,15 +109,13 @@ impl Police {
     /// called often, so that a case is dropped before the game gives its number to someone else's.
     pub fn note(&mut self, ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
         self.is_about(player);
-        self.drop_over(|case| is_open(ctx, registry, case));
+        self.drop_over(|case| is_open(ctx, registry, case, true));
         let ped = NativeValue::Handle(player);
         if let Ok(NativeValue::Hash(force)) = ctx.call(registry, hashes::GET_LAW_FACTION_OF_PED, &[ped]) {
             self.note_force(force);
         }
         for force in self.forces.clone() {
-            for has_ended in [false, true] {
-                self.note_case(case_of(ctx, registry, player, force, has_ended));
-            }
+            self.note_case(case_of(ctx, registry, player, force));
         }
     }
 
@@ -162,10 +161,11 @@ impl Police {
                 ask(native, &knows_player_args(player, force)).map(|answer| answer == KNOWN)
             }))
         };
+        let cases: Vec<_> = self.forces.iter().map(|&force| case_of(ctx, registry, player, force)).collect();
         PoliceFile {
-            wanted_level: ask(hashes::GET_PLAYER_WANTED_LEVEL, &[ped]),
+            wanted_level: stars(ctx, registry, player, &distinct_cases(cases.iter().copied())),
             score: ask(hashes::GET_WANTED_SCORE, &[ped]),
-            cases: self.forces.iter().map(|&force| case_of(ctx, registry, player, force, false)).collect(),
+            cases,
             left_open: self.left_open(ctx, registry),
             pursuers: ask(hashes::GET_NUM_LAW_PURSUERS, &[ped]),
             evasion: ask(hashes::GET_EVASION_STATE_FOR_PED, &[ped, NativeValue::Int(0), NativeValue::Bool(true)]),
@@ -178,7 +178,7 @@ impl Police {
     fn left_open(&self, ctx: GameContext, registry: &NativeRegistry) -> Option<Vec<i32>> {
         let mut open = Vec::new();
         for &case in &self.cases {
-            if is_open(ctx, registry, case)? {
+            if is_open(ctx, registry, case, false)? {
                 open.push(case);
             }
         }
@@ -188,7 +188,7 @@ impl Police {
     /// Closes the cases that are open still, and tells which and whether the game took the call. Only
     /// for a player who should have none.
     pub fn close_cases(&self, ctx: GameContext, registry: &NativeRegistry) -> Vec<(i32, bool)> {
-        let is_left = |case: &i32| is_open(ctx, registry, *case) == Some(true);
+        let is_left = |case: &i32| is_open(ctx, registry, *case, true) == Some(true);
         let close = |case: i32| (case, ctx.call(registry, hashes::DELETE_INCIDENT, &[NativeValue::Int(case)]).is_ok());
         self.cases.iter().copied().filter(is_left).map(close).collect()
     }
@@ -244,28 +244,51 @@ impl Police {
     }
 }
 
-/// Whether this case still goes on, or `None` if the game did not say.
-fn is_open(ctx: GameContext, registry: &NativeRegistry, case: i32) -> Option<bool> {
-    match ctx.call(registry, hashes::IS_INCIDENT_VALID, &[NativeValue::Int(case), NativeValue::Bool(false)]) {
+/// Whether this case still goes on, or `None` if the game did not say. With `or_unknown` also one
+/// whose suspect the police do not know.
+fn is_open(ctx: GameContext, registry: &NativeRegistry, case: i32, or_unknown: bool) -> Option<bool> {
+    match ctx.call(registry, hashes::IS_INCIDENT_VALID, &[NativeValue::Int(case), NativeValue::Bool(or_unknown)]) {
         Ok(NativeValue::Bool(is_open)) => Some(is_open),
         _ => None,
     }
 }
 
-/// The cases the player is wanted for, by number. The game does not name one while the player is in
-/// hiding, so those of `before` count for as long as they are open.
-pub fn open_cases(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle, before: &[u32]) -> Vec<u32> {
-    let named = distinct_cases([LOCAL, LAW].map(|force| case_of(ctx, registry, player, force, false)));
-    with_hidden(named, before, |case| is_open(ctx, registry, i32::try_from(case).ok()?))
+/// The cases the player is wanted for, by number, even if the police do not know that it was them.
+pub fn open_cases(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> Vec<u32> {
+    distinct_cases([LOCAL, LAW].map(|force| case_of(ctx, registry, player, force)))
 }
 
-fn with_hidden(mut named: Vec<u32>, before: &[u32], is_open: impl Fn(u32) -> Option<bool>) -> Vec<u32> {
-    for &case in before {
-        if !named.contains(&case) && is_open(case) == Some(true) {
-            named.push(case);
-        }
+/// The player's stars, with the hollow ones of `cases`, or `None` if the game did not say it all.
+pub fn stars(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle, cases: &[u32]) -> Option<i32> {
+    let solid = match ctx.call(registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]) {
+        Ok(NativeValue::Int(level)) => Some(level),
+        _ => None,
+    };
+    most_stars(solid, cases.iter().map(|&case| stars_of(ctx, registry, case)))
+}
+
+fn most_stars(solid: Option<i32>, of_cases: impl IntoIterator<Item = Option<i32>>) -> Option<i32> {
+    of_cases.into_iter().fold(solid, |most, stars| Some(most?.max(stars?)))
+}
+
+/// What the game writes about a case, 0x66 bytes of it.
+#[repr(C, align(16))]
+struct CaseInfo([i32; 32]);
+
+impl CaseInfo {
+    const fn stars(&self) -> i32 {
+        self.0[0x44 / 4]
     }
-    named
+}
+
+fn stars_of(ctx: GameContext, registry: &NativeRegistry, case: u32) -> Option<i32> {
+    let mut info = CaseInfo([0; 32]);
+    let or_unknown = NativeValue::Bool(true);
+    let args = [NativeValue::Int(i32::try_from(case).ok()?), NativeValue::U64(&raw mut info as u64), or_unknown];
+    let asked = ctx.call(registry, hashes::GET_WANTED_INCIDENT_INFO, &args);
+    // SAFETY: the native wrote `info` through the pointer above, if it knows the case.
+    let info = unsafe { std::ptr::read_volatile(&raw const info) };
+    (asked == Ok(NativeValue::Bool(true))).then(|| info.stars())
 }
 
 fn distinct_cases(answers: impl IntoIterator<Item = Option<i32>>) -> Vec<u32> {
@@ -278,9 +301,14 @@ fn distinct_cases(answers: impl IntoIterator<Item = Option<i32>>) -> Vec<u32> {
     cases
 }
 
-fn case_of(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle, force: u32, has_ended: bool) -> Option<i32> {
-    let args = [NativeValue::Handle(player), NativeValue::Hash(force), NativeValue::Bool(has_ended)];
-    match ctx.call(registry, hashes::GET_WANTED_INCIDENT_FOR_PED, &args) {
+/// Asks for the case of these police, even if they do not know that it was the player.
+fn case_args(player: EntityHandle, force: u32) -> [NativeValue; 3] {
+    let or_unknown = NativeValue::Bool(true);
+    [NativeValue::Handle(player), NativeValue::Hash(force), or_unknown]
+}
+
+fn case_of(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle, force: u32) -> Option<i32> {
+    match ctx.call(registry, hashes::GET_WANTED_INCIDENT_FOR_PED, &case_args(player, force)) {
         Ok(NativeValue::Int(case)) => Some(case),
         _ => None,
     }
@@ -347,13 +375,26 @@ mod tests {
     }
 
     #[test]
-    fn a_case_goes_on_while_the_player_is_in_hiding() {
-        let is_open = |case| match case {
-            4 => Some(true),
-            5 => Some(false),
-            _ => None,
-        };
-        assert_eq!(with_hidden(vec![7], &[4, 5, 6, 7], is_open), [7, 4]);
+    fn a_case_is_asked_for_even_if_nobody_knows_who_did_it() {
+        // Hollow stars: the game keeps quiet about such a case unless the switch is on.
+        assert_eq!(case_args(EntityHandle([1, 2]), LAW)[2], NativeValue::Bool(true));
+    }
+
+    #[test]
+    fn hollow_stars_count_as_stars() {
+        assert_eq!(most_stars(Some(0), [Some(2)]), Some(2), "the game's own count leaves them out");
+        assert_eq!(most_stars(Some(3), [Some(1), Some(2)]), Some(3));
+        assert_eq!(most_stars(Some(0), []), Some(0));
+        assert_eq!(most_stars(Some(0), [Some(2), None]), None, "one it did not answer may have more");
+        assert_eq!(most_stars(None, [Some(2)]), None);
+    }
+
+    #[test]
+    fn the_stars_are_read_from_where_the_game_puts_them() {
+        let mut info = CaseInfo([0; 32]);
+        info.0[0x44 / 4] = 2;
+        assert_eq!(info.stars(), 2);
+        assert!(std::mem::size_of::<CaseInfo>() >= 0x66 && std::mem::align_of::<CaseInfo>() == 16);
     }
 
     #[test]

@@ -256,13 +256,10 @@ mod win_entry {
         timer_ms: u32,
     ) -> Vec<u32> {
         let before = std::mem::take(&mut st.incidents);
-        let incidents = larp_native::police::open_cases(ctx, &rt.registry, player, &before);
+        let incidents = larp_native::police::open_cases(ctx, &rt.registry, player);
         st.incidents.clone_from(&incidents);
         st.mod_state.controller.sync_active(&incidents);
-        let wanted_level = match ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]) {
-            Ok(NativeValue::Int(level)) => Some(level),
-            _ => None,
-        };
+        let wanted_level = larp_native::police::stars(ctx, &rt.registry, player, &incidents);
         for id in incidents.iter().filter(|id| !before.contains(id)) {
             rt.logger.info(&format!("incident {id}: begun, wanted level {wanted_level:?}"));
         }
