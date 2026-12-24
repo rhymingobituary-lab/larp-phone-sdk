@@ -357,18 +357,42 @@ pub fn set_theirs_to_use(ctx: GameContext, registry: &NativeRegistry, vehicle: E
     owned && stolen && (!is_theirs || set(hashes::SET_VEHICLE_IS_WANTED, false))
 }
 
+/// All police by the name the game's own scripts use, `law`; and those the player has to do with where
+/// they are. Each keeps its own record of the player.
+const LAW: u32 = 0x11CA_4541;
+const LOCAL_POLICE: u32 = 0;
+
+/// Asks whether these police would know the player. There are two records to look in, what the ones on
+/// the case know and what is remembered beyond it. With neither switched on the game always says no.
+fn knows_player_args(player: EntityHandle, police: u32) -> [NativeValue; 6] {
+    let (on_the_case, remembered, only_from_here) = (true, true, false);
+    [
+        NativeValue::Handle(player),
+        NativeValue::Hash(police),
+        NativeValue::Bool(on_the_case),
+        NativeValue::Int(0), // not used by the game
+        NativeValue::Bool(remembered),
+        NativeValue::Bool(only_from_here),
+    ]
+}
+
+fn most_known(answers: [Option<i32>; 2]) -> Option<i32> {
+    answers.into_iter().flatten().max()
+}
+
 /// What the police have on the player, beside the stars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoliceFile {
     pub score: Option<i32>,
-    /// The cases they are on, one for each kind of police, and those kept though they have ended.
-    pub incidents: [Option<i32>; 3],
-    pub ended_incidents: [Option<i32>; 3],
+    /// The cases they are on, for the local police and for all, and those kept though they have ended.
+    pub incidents: [Option<i32>; 2],
+    pub ended_incidents: [Option<i32>; 2],
     pub pursuers: Option<i32>,
     pub evasion: Option<i32>,
-    /// Whether they would know the player by their looks or their face: the red stars.
+    /// Whether they would know the player by their looks, their face or their vehicle: the red stars.
     pub looks: Option<i32>,
     pub face: Option<i32>,
+    pub vehicle: Option<i32>,
 }
 
 impl PoliceFile {
@@ -381,17 +405,22 @@ impl PoliceFile {
             Ok(NativeValue::Int(answer)) => Some(answer),
             _ => None,
         };
-        let (zero, no, yes) = (NativeValue::Int(0), NativeValue::Bool(false), NativeValue::Bool(true));
-        let area_here = [ped, zero, no, zero, no, no];
+        let (zero, yes) = (NativeValue::Int(0), NativeValue::Bool(true));
+        let case = |has_ended: bool| {
+            [LOCAL_POLICE, LAW].map(|police| {
+                ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, NativeValue::Hash(police), NativeValue::Bool(has_ended)])
+            })
+        };
+        let known = |by| most_known([LOCAL_POLICE, LAW].map(|police| ask(by, &knows_player_args(player, police))));
         Self {
             score: ask(hashes::GET_WANTED_SCORE, &[ped]),
-            incidents: [0, 1, 2].map(|kind| ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, NativeValue::Int(kind), no])),
-            ended_incidents: [0, 1, 2]
-                .map(|kind| ask(hashes::GET_WANTED_INCIDENT_FOR_PED, &[ped, NativeValue::Int(kind), yes])),
+            incidents: case(false),
+            ended_incidents: case(true),
             pursuers: ask(hashes::GET_NUM_LAW_PURSUERS, &[ped]),
             evasion: ask(hashes::GET_EVASION_STATE_FOR_PED, &[ped, zero, yes]),
-            looks: ask(hashes::GET_RECOGNITION_STATE_FOR_PED_APPEARANCE, &area_here),
-            face: ask(hashes::GET_RECOGNITION_STATE_FOR_PED_IDENTITY, &area_here),
+            looks: known(hashes::GET_RECOGNITION_STATE_FOR_PED_APPEARANCE),
+            face: known(hashes::GET_RECOGNITION_STATE_FOR_PED_IDENTITY),
+            vehicle: known(hashes::GET_RECOGNITION_STATE_FOR_PED_VEHICLE),
         }
     }
 
@@ -399,7 +428,7 @@ impl PoliceFile {
     pub fn is_open(self) -> bool {
         self.incidents.into_iter().flatten().any(|id| id != -1)
             || self.pursuers.is_some_and(|count| count > 0)
-            || [self.looks, self.face].contains(&Some(Self::KNOWN))
+            || [self.looks, self.face, self.vehicle].contains(&Some(Self::KNOWN))
     }
 }
 
@@ -436,6 +465,19 @@ impl PoliceCases {
     }
 }
 
+/// Makes all police forget what the player, and the vehicle they were seen in, look like. In the order
+/// of the game's own scripts: witnesses first, then the case, then what is remembered beyond it.
+fn forget_description(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
+    let (ped, all_police) = (NativeValue::Handle(player), NativeValue::Hash(LAW));
+    let of_anyone = NativeValue::Handle(EntityHandle::ZERO);
+    let _ = ctx.call(registry, hashes::ABSOLVE_PED_FROM_WITNESSES, &[ped, all_police, NativeValue::Bool(true)]);
+    for police in [all_police, NativeValue::Hash(LOCAL_POLICE)] {
+        let _ = ctx.call(registry, hashes::CLEAR_PED_LAW_JURISDICTION, &[ped, police]);
+    }
+    let _ = ctx.call(registry, hashes::ABSOLVE_PED_WITNESS_RECORDS, &[ped, all_police, of_anyone]);
+    let _ = ctx.call(registry, hashes::RESET_ENTITY_LAW_RECORDS_FOR_FACTION, &[ped, all_police]);
+}
+
 /// Makes the police forget the player's crimes and the vehicle they are in, or were last.
 pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) {
     let ped = NativeValue::Handle(player);
@@ -445,8 +487,7 @@ pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: Entity
     let _ = ctx.call(registry, hashes::SET_PLAYER_WANTED_LEVEL, &[ped, NativeValue::Int(0)]);
     // Stars that have turned red are not in the wanted level: the police know what the player looks
     // like. That goes first, while the case it belongs to is still open, or it would outlive it.
-    let here = NativeValue::Int(0);
-    let _ = ctx.call(registry, hashes::CLEAR_PED_LAW_JURISDICTION, &[ped, here]);
+    forget_description(ctx, registry, player);
     for record in [false, true] {
         let _ = ctx.call(registry, hashes::CLEAR_CRIME_RECORD_FOR_PED, &[ped, NativeValue::Bool(record)]);
     }
@@ -455,6 +496,8 @@ pub fn forget_crimes(ctx: GameContext, registry: &NativeRegistry, player: Entity
     {
         let _ = ctx.call(registry, forget, &[ped]);
     }
+    // And again as the game's scripts do it, once the level is cleared.
+    forget_description(ctx, registry, player);
     let last_too = NativeValue::Bool(true);
     if let Ok(NativeValue::Handle(vehicle)) = ctx.call(registry, hashes::GET_VEHICLE_PED_IS_IN, &[ped, last_too]) {
         if vehicle.is_valid() {
@@ -507,12 +550,13 @@ mod tests {
     fn police_cases_are_noted_once_and_the_oldest_forgotten_first() {
         let file = |now: i32, ended: i32| PoliceFile {
             score: None,
-            incidents: [Some(now), Some(-1), None],
-            ended_incidents: [Some(ended), Some(-1), None],
+            incidents: [Some(now), Some(-1)],
+            ended_incidents: [Some(ended), None],
             pursuers: None,
             evasion: None,
             looks: None,
             face: None,
+            vehicle: None,
         };
         let mut cases = PoliceCases::default();
         cases.note(file(4, 4));
@@ -527,18 +571,38 @@ mod tests {
     fn the_police_file_is_open_while_they_search_or_would_know_the_player() {
         let clean = PoliceFile {
             score: Some(0),
-            incidents: [Some(-1); 3],
-            ended_incidents: [Some(7), Some(-1), Some(-1)],
+            incidents: [Some(-1); 2],
+            ended_incidents: [Some(7), Some(-1)],
             pursuers: Some(0),
             evasion: Some(0),
             looks: Some(1),
             face: Some(1),
+            vehicle: Some(1),
         };
         assert!(!clean.is_open(), "an ended case is no search");
-        assert!(PoliceFile { incidents: [Some(-1), Some(-1), Some(7)], ..clean }.is_open(), "any kind of police");
+        assert!(PoliceFile { incidents: [Some(-1), Some(7)], ..clean }.is_open(), "any kind of police");
         assert!(PoliceFile { pursuers: Some(2), ..clean }.is_open(), "still being chased");
         assert!(PoliceFile { looks: Some(3), ..clean }.is_open(), "red stars");
         assert!(PoliceFile { face: Some(3), ..clean }.is_open(), "red stars");
+        assert!(PoliceFile { vehicle: Some(3), ..clean }.is_open(), "they look for the car");
+    }
+
+    #[test]
+    fn being_known_to_any_police_counts() {
+        assert_eq!(most_known([Some(1), Some(3)]), Some(3));
+        assert_eq!(most_known([Some(3), Some(1)]), Some(3));
+        assert_eq!(most_known([None, Some(1)]), Some(1));
+        assert_eq!(most_known([None, None]), None);
+    }
+
+    #[test]
+    fn what_the_police_know_is_asked_of_both_their_records() {
+        // The game looks in a record only where its switch is on, and otherwise says "not known".
+        let on = NativeValue::Bool(true);
+        let args = knows_player_args(EntityHandle([1, 2]), LAW);
+        assert_eq!(args[1], NativeValue::Hash(crate::prop_set::name_hash("law")), "all police, by name");
+        assert_eq!((args[2], args[4]), (on, on));
+        assert_eq!(args[5], NativeValue::Bool(false), "wherever the player is");
     }
 
     #[test]

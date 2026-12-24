@@ -83,6 +83,10 @@ pub mod hashes {
     pub const CLEAR_CRIME_RECORD_FOR_PED: u64 = 0xDE5E_897C_7604_1647;
     pub const GET_RECOGNITION_STATE_FOR_PED_APPEARANCE: u64 = 0x1386_2361_F7FD_A81F;
     pub const GET_RECOGNITION_STATE_FOR_PED_IDENTITY: u64 = 0xB436_A07F_7A99_227E;
+    pub const GET_RECOGNITION_STATE_FOR_PED_VEHICLE: u64 = 0x030E_16E5_AB6D_70F9;
+    pub const ABSOLVE_PED_FROM_WITNESSES: u64 = 0x18C6_0475_1D80_CE34;
+    pub const ABSOLVE_PED_WITNESS_RECORDS: u64 = 0x765E_EACC_6CBC_DD50;
+    pub const RESET_ENTITY_LAW_RECORDS_FOR_FACTION: u64 = 0x2664_1DC3_3E7A_3E2C;
     pub const GET_EVASION_STATE_FOR_PED: u64 = 0x336F_F3B1_61B9_577A;
     pub const GET_WANTED_INCIDENT_FOR_PED: u64 = 0xC608_3B9E_AAA4_6238;
     pub const IS_INCIDENT_VALID: u64 = 0x2BED_DB95_C60D_4E45;
@@ -771,6 +775,38 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89],
         arg_slots: 7, // ped (2) + area + three switches, with an unused slot after the first
         return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_RECOGNITION_STATE_FOR_PED_VEHICLE,
+        name: "LAW::_GET_RECOGNITION_STATE_FOR_PED_VEHICLE",
+        rva: 0x03E8_7320,
+        expected_prologue: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89],
+        arg_slots: 7, // ped (2) + police + three switches, with an unused slot after the first
+        return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::ABSOLVE_PED_FROM_WITNESSES,
+        name: "LAW::_ABSOLVE_PED_FROM_WITNESSES",
+        rva: 0x03C0_4150,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x3D, 0x48],
+        arg_slots: 4, // ped (2) + police + also those under them
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::ABSOLVE_PED_WITNESS_RECORDS,
+        name: "LAW::_ABSOLVE_PED_WITNESS_RECORDS",
+        rva: 0x03C0_41B0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x48, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x44, 0x48],
+        arg_slots: 5, // ped (2) + police + of whom (2), nobody for all
+        return_kind: ReturnKind::Void,
+    },
+    NativeSpec {
+        hash: hashes::RESET_ENTITY_LAW_RECORDS_FOR_FACTION,
+        name: "LAW::_RESET_ENTITY_LAW_RECORDS_FOR_FACTION",
+        rva: 0x03C1_B3A0,
+        expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x35, 0x48],
+        arg_slots: 3, // ped (2) + police, and with them those under them
+        return_kind: ReturnKind::Void,
     },
     NativeSpec {
         hash: hashes::GET_EVASION_STATE_FOR_PED,

@@ -372,7 +372,8 @@ mod win_entry {
 
         // Continuous Never Wanted spoof
         let police = || larp_native::spawn::PoliceFile::read(ctx, &rt.registry, ped_handle);
-        if ctx.tick_number().is_multiple_of(CASES_EVERY_TICKS) {
+        let is_time_to_look = ctx.tick_number().is_multiple_of(CASES_EVERY_TICKS);
+        if is_time_to_look {
             let file = police();
             let is_clear = wanted_level(ctx, rt, ped_handle) == 0 && !file.is_open();
             if st.app.never_wanted && is_clear {
@@ -380,7 +381,7 @@ mod win_entry {
             }
             st.cases.note(file);
         }
-        if st.app.never_wanted && (wanted_level(ctx, rt, ped_handle) > 0 || police().is_open()) {
+        if st.app.never_wanted && (wanted_level(ctx, rt, ped_handle) > 0 || (is_time_to_look && police().is_open())) {
             st.cases.note(police());
             larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
         }
