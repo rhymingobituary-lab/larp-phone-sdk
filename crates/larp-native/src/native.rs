@@ -84,6 +84,7 @@ pub mod hashes {
     pub const GET_RECOGNITION_STATE_FOR_PED_APPEARANCE: u64 = 0x1386_2361_F7FD_A81F;
     pub const GET_RECOGNITION_STATE_FOR_PED_IDENTITY: u64 = 0xB436_A07F_7A99_227E;
     pub const GET_RECOGNITION_STATE_FOR_PED_VEHICLE: u64 = 0x030E_16E5_AB6D_70F9;
+    pub const GET_LAW_FACTION_OF_PED: u64 = 0x9AB9_EA8A_6F08_65EC;
     pub const ABSOLVE_PED_FROM_WITNESSES: u64 = 0x18C6_0475_1D80_CE34;
     pub const ABSOLVE_PED_WITNESS_RECORDS: u64 = 0x765E_EACC_6CBC_DD50;
     pub const RESET_ENTITY_LAW_RECORDS_FOR_FACTION: u64 = 0x2664_1DC3_3E7A_3E2C;
@@ -749,7 +750,7 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         name: "LAW::_CLEAR_PED_LAW_JURISDICTION",
         rva: 0x03E8_31F0,
         expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x51, 0x48, 0x8D],
-        arg_slots: 3, // ped (2) + area
+        arg_slots: 3, // ped (2) + police
         return_kind: ReturnKind::Void,
     },
     NativeSpec {
@@ -765,7 +766,7 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         name: "LAW::_GET_RECOGNITION_STATE_FOR_PED_APPEARANCE",
         rva: 0x03E8_71C0,
         expected_prologue: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89],
-        arg_slots: 7, // ped (2) + area + three switches, with an unused slot after the first
+        arg_slots: 7, // ped (2) + police + three switches, with an unused slot after the first
         return_kind: ReturnKind::Int,
     },
     NativeSpec {
@@ -773,7 +774,7 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         name: "LAW::_GET_RECOGNITION_STATE_FOR_PED_IDENTITY",
         rva: 0x03E8_7270,
         expected_prologue: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89],
-        arg_slots: 7, // ped (2) + area + three switches, with an unused slot after the first
+        arg_slots: 7, // ped (2) + police + three switches, with an unused slot after the first
         return_kind: ReturnKind::Int,
     },
     NativeSpec {
@@ -783,6 +784,14 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         expected_prologue: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89],
         arg_slots: 7, // ped (2) + police + three switches, with an unused slot after the first
         return_kind: ReturnKind::Int,
+    },
+    NativeSpec {
+        hash: hashes::GET_LAW_FACTION_OF_PED,
+        name: "LAW::_GET_LAW_FACTION_OF_PED",
+        rva: 0x03C1_AC50,
+        expected_prologue: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x55, 0x48, 0x8D],
+        arg_slots: 2, // ped
+        return_kind: ReturnKind::Hash,
     },
     NativeSpec {
         hash: hashes::ABSOLVE_PED_FROM_WITNESSES,
@@ -821,7 +830,7 @@ pub const DEALERSHIP_SLICE_NATIVES: &[NativeSpec] = &[
         name: "LAW::_GET_WANTED_INCIDENT_FOR_PED",
         rva: 0x03E8_8160,
         expected_prologue: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x65],
-        arg_slots: 4, // ped (2) + slot + also ended ones
+        arg_slots: 4, // ped (2) + police + also ended ones
         return_kind: ReturnKind::Int,
     },
     NativeSpec {

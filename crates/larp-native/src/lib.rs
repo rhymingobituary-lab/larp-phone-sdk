@@ -29,6 +29,7 @@ pub mod ped;
 pub mod peds;
 pub mod phone_ui;
 pub mod plate;
+pub mod police;
 pub mod prop;
 pub mod prop_set;
 pub mod spaces;

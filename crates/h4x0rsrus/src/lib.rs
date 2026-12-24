@@ -8,6 +8,7 @@
 //!
 //! Independently removable: delete `larp_h4x0rsrus.dll` from `Larp/mods/` to remove cleanly.
 
+pub mod purge;
 pub mod terminal_ui;
 
 /// BuckMe Bank-only credit amounts on the `Banks` tab.
@@ -147,12 +148,13 @@ impl Default for HackerState {
     }
 }
 
-/// What to say some time after the wanted level was cleared, when it can be seen whether that held.
-pub fn purge_result(wanted_level: i32, is_sought: bool) -> &'static str {
-    if wanted_level > 0 || is_sought {
-        "> [!!] LCPD still hunting. Try again"
-    } else {
-        "> [OK] LCPD wanted purged"
+/// What to say once it is known whether clearing the wanted level worked: `held` is what the police
+/// still have on the player.
+pub fn purge_result(is_cleared: bool, held: &[&str]) -> String {
+    match held.first() {
+        _ if is_cleared => "> [OK] 0 rows: stars, BOLO, plates".into(),
+        Some(what) => format!("> [!!] LCPD still has your {what}"),
+        None => "> [!!] LCPD did not answer. Try again".into(),
     }
 }
 
@@ -262,7 +264,8 @@ mod win_entry {
     use larp_native::bank::LiveBank;
     use larp_native::image::GameImage;
     use larp_native::input::{sample_live_key_mask, InputTracker, KeyCode};
-    use larp_native::native::{hashes, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
+    use larp_native::police::Police;
+    use larp_native::native::{hashes, EntityHandle, NativeRegistry, NativeValue, DEALERSHIP_SLICE_NATIVES};
     use larp_native::native_phone::{
         SharedNativePhone, LARP_PHONE_INPUT_BACK, LARP_PHONE_INPUT_DOWN, LARP_PHONE_INPUT_LEFT,
         LARP_PHONE_INPUT_RIGHT, LARP_PHONE_INPUT_SELECT, LARP_PHONE_INPUT_UP,
@@ -274,7 +277,7 @@ mod win_entry {
     use crate::terminal_ui::win_terminal::TerminalRenderer;
     use crate::terminal_ui::{render_hacker_icon_rgba, TerminalScreen, TERM_BG, TERM_GREEN};
     use crate::{
-        purge_result, resolve_weather_hash, HackerState, HackerTab, WeatherMode, WeatherTransition, BANK_GRANTS,
+        purge::{Look, Order, Purge, LOOK_EVERY_TICKS}, purge_result, resolve_weather_hash, HackerState, HackerTab, WeatherMode, WeatherTransition, BANK_GRANTS,
     };
 
     // Binary-verified 1.0.2.1 live weather table RVAs (0x38-byte entries, u32 JOAAT hash at +0x00).
@@ -310,8 +313,8 @@ mod win_entry {
         splash_ticks: u8,
         splash_drawn: bool,
         tracker: InputTracker,
-        purge_check_ticks: Option<u8>,
-        cases: larp_native::spawn::PoliceCases,
+        purge: Option<Purge>,
+        police: Police,
     }
 
     struct LiveRuntime {
@@ -332,19 +335,84 @@ mod win_entry {
 
     static LIVE_RUNTIME: OnceLock<LiveRuntime> = OnceLock::new();
 
-    /// About a second, for the game to act on it.
-    const PURGE_CHECK_TICKS: u8 = 40;
-    const CASES_EVERY_TICKS: u64 = 15;
+    /// How often to see what the police are up to, and how often to put an end to stars nobody wants.
+    const NOTE_EVERY_TICKS: u64 = 15;
+    const NEVER_WANTED_EVERY_TICKS: u64 = 5;
 
-    /// Closes what is left of the police cases the player was in, once cleared.
-    fn close_cases(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState) {
-        let closed = st.cases.close_open(ctx, &rt.registry);
-        if !closed.is_empty() {
-            rt.logger.info(&format!("purge: police cases {closed:?} were still open: closed"));
+    /// Clears the wanted level, and logs every step and what the police have after it.
+    fn purge(ctx: GameContext, rt: &LiveRuntime, police: &mut Police, player: EntityHandle, attempt: u8) {
+        police.note(ctx, &rt.registry, player);
+        let mut before = police.file(ctx, &rt.registry, player);
+        rt.logger.info(&format!("purge try {attempt}: they hold {:?}: {before:?}", before.held()));
+        if attempt > 1 {
+            let closed = police.close_cases(ctx, &rt.registry);
+            rt.logger.info(&format!("purge try {attempt}: closed the cases {closed:?}"));
+        }
+        let police = &*police;
+        police.forget(ctx, &rt.registry, player, &mut |what, was_taken| {
+            let now = police.file(ctx, &rt.registry, player);
+            let change = if now == before { "no change".to_string() } else { format!("now hold {:?}: {now:?}", now.held()) };
+            rt.logger.info(&format!("purge try {attempt}: {what} (taken={was_taken}): {change}"));
+            before = now;
+        });
+    }
+
+    /// Looks whether the wanted level is really gone. Only that is ever called cleared.
+    fn follow_purge(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, player: EntityHandle) {
+        let Some(mut purge) = st.purge.take() else {
+            return;
+        };
+        st.police.note(ctx, &rt.registry, player);
+        let file = st.police.file(ctx, &rt.registry, player);
+        let held = file.held();
+        let look = match (file.is_clean(), held.is_empty()) {
+            (true, _) => Look::Clean,
+            (false, false) => Look::Wanted,
+            (false, true) => Look::Unknown,
+        };
+        rt.logger.info(&format!("purge check: {look:?}, they hold {held:?}: {file:?}"));
+        let is_cleared = match purge.look(look) {
+            None => {
+                st.app.status_line = purge.line().into();
+                st.purge = Some(purge);
+                return;
+            }
+            Some(Order::Clear(attempt)) => {
+                self::purge(ctx, rt, &mut st.police, player, attempt);
+                st.app.status_line = purge.line().into();
+                st.purge = Some(purge);
+                return;
+            }
+            Some(Order::Cleared) => true,
+            Some(Order::StillWanted) => false,
+        };
+        rt.logger.info(&format!("purge verdict: {}", if is_cleared { "CLEARED" } else { "NOT cleared" }));
+        st.app.status_line = purge_result(is_cleared, &held);
+        if let Some(notifier) = rt.notifier {
+            let text = if is_cleared { "Wanted level cleared!" } else { "Police are still after you" };
+            unsafe { notifier.post_mobile_card("H4x0rsRus", text, 4.0) };
         }
     }
 
-    fn wanted_level(ctx: GameContext, rt: &LiveRuntime, player: larp_native::native::EntityHandle) -> i32 {
+    /// Keeps the police off the player for as long as that is switched on.
+    fn never_wanted(ctx: GameContext, rt: &LiveRuntime, st: &mut LiveState, player: EntityHandle) {
+        let level = wanted_level(ctx, rt, player);
+        let is_time_to_look = ctx.tick_number().is_multiple_of(NOTE_EVERY_TICKS);
+        let has_stars = level > 0 && ctx.tick_number().is_multiple_of(NEVER_WANTED_EVERY_TICKS);
+        if !has_stars && !(is_time_to_look && st.police.file(ctx, &rt.registry, player).is_wanted()) {
+            return;
+        }
+        st.police.note(ctx, &rt.registry, player);
+        st.police.forget(ctx, &rt.registry, player, &mut |_, _| {});
+        if wanted_level(ctx, rt, player) == 0 {
+            let closed = st.police.close_cases(ctx, &rt.registry);
+            if !closed.is_empty() {
+                rt.logger.info(&format!("never wanted: police cases {closed:?} were still open: closed"));
+            }
+        }
+    }
+
+    fn wanted_level(ctx: GameContext, rt: &LiveRuntime, player: EntityHandle) -> i32 {
         match ctx.call(&rt.registry, hashes::GET_PLAYER_WANTED_LEVEL, &[NativeValue::Handle(player)]) {
             Ok(NativeValue::Int(level)) => level,
             _ => 0,
@@ -370,38 +438,14 @@ mod win_entry {
         let down_held = snap_keys.edge(KeyCode::Down).down || snap_keys.edge(KeyCode::PadDown).down;
         rt.phone.tick(ctx.tick_number(), up_held, down_held);
 
-        // Continuous Never Wanted spoof
-        let police = || larp_native::spawn::PoliceFile::read(ctx, &rt.registry, ped_handle);
-        let is_time_to_look = ctx.tick_number().is_multiple_of(CASES_EVERY_TICKS);
-        if is_time_to_look {
-            let file = police();
-            let is_clear = wanted_level(ctx, rt, ped_handle) == 0 && !file.is_open();
-            if st.app.never_wanted && is_clear {
-                close_cases(ctx, rt, &mut st);
-            }
-            st.cases.note(file);
+        if ctx.tick_number().is_multiple_of(NOTE_EVERY_TICKS) {
+            st.police.note(ctx, &rt.registry, ped_handle);
         }
-        if st.app.never_wanted && (wanted_level(ctx, rt, ped_handle) > 0 || (is_time_to_look && police().is_open())) {
-            st.cases.note(police());
-            larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
+        if st.app.never_wanted {
+            never_wanted(ctx, rt, &mut st, ped_handle);
         }
-        if let Some(left) = st.purge_check_ticks {
-            st.purge_check_ticks = left.checked_sub(1);
-            if left == 0 {
-                // Not a chase that has begun since.
-                if wanted_level(ctx, rt, ped_handle) == 0 {
-                    close_cases(ctx, rt, &mut st);
-                }
-                let wanted = wanted_level(ctx, rt, ped_handle);
-                let file = police();
-                let sought = file.is_open();
-                rt.logger.info(&format!("purge: wanted level is now {wanted}, police: {file:?}"));
-                st.app.status_line = purge_result(wanted, sought).to_string();
-                if let Some(notifier) = rt.notifier {
-                    let text = if wanted > 0 || sought { "Police are still after you" } else { "Wanted level cleared!" };
-                    unsafe { notifier.post_mobile_card("H4x0rsRus", text, 4.0) };
-                }
-            }
+        if ctx.tick_number().is_multiple_of(LOOK_EVERY_TICKS) {
+            follow_purge(ctx, rt, &mut st, ped_handle);
         }
 
         // Sync phone open/close lifecycle
@@ -553,15 +597,15 @@ mod win_entry {
                 }
                 HackerTab::Police => {
                     if st.app.selected == 0 {
-                        rt.logger.info(&format!("purge: wanted level was {}, police: {:?}", wanted_level(ctx, rt, ped_handle), police()));
-                        st.cases.note(police());
-                        larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
-                        st.app.status_line = "> Purging LCPD records...".to_string();
-                        st.purge_check_ticks = Some(PURGE_CHECK_TICKS);
+                        let begun = Purge::begun();
+                        st.app.status_line = begun.line().into();
+                        st.purge = Some(begun);
+                        post_note("Breaking into the police network...");
+                        purge(ctx, rt, &mut st.police, ped_handle, 1);
                     } else {
                         st.app.never_wanted = !st.app.never_wanted;
                         if st.app.never_wanted {
-                            larp_native::spawn::forget_crimes(ctx, &rt.registry, ped_handle);
+                            st.police.forget(ctx, &rt.registry, ped_handle, &mut |_, _| {});
                         }
                         let state_str = if st.app.never_wanted { "ENABLED" } else { "DISABLED" };
                         st.app.status_line = format!("> [OK] Never Wanted: {state_str}");
@@ -646,8 +690,8 @@ mod win_entry {
                 splash_ticks: 0,
                 splash_drawn: false,
                 tracker: InputTracker::new(),
-                purge_check_ticks: None,
-                cases: larp_native::spawn::PoliceCases::default(),
+                purge: None,
+                police: Police::default(),
             }),
             _tick: tick,
         });
@@ -734,8 +778,12 @@ mod tests {
         assert!(s_pol.rows[0].subtitle.contains("3*"));
         assert_eq!(s_pol.rows[1].badge, "[OFF]");
 
-        assert!(purge_result(0, false).contains("[OK]")
-            && [(2, true), (2, false), (0, true)].iter().all(|&(stars, sought)| purge_result(stars, sought).contains("still")));
+        assert!(purge_result(true, &[]).contains("[OK]"));
+        assert!(purge_result(false, &["face", "vehicle"]).ends_with("your face"));
+        assert!(!purge_result(false, &[]).contains("[OK]"), "no answer is no success");
+        assert!([purge_result(true, &[]), purge_result(false, &["open case"]), purge_result(false, &[])]
+            .iter()
+            .all(|line| line.chars().count() <= purge::LINE_COLS));
 
         st.never_wanted = true;
         let s_pol_on = st.build_screen(8_905, 0);

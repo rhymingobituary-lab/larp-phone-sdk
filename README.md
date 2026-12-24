@@ -186,7 +186,7 @@ Under **Settings**, select a row to cycle its value. **Rent Modifier** defaults 
 
 It does what a hacker could do, and no more: it changes what is on record, not what happens in the street.
 
-- **Clear wanted level** wipes your stars, your crimes and the description the police have of you, once.
+- **Clear wanted level** wipes your stars, your crimes and what the police know of your clothes, face and vehicle, once. It takes about four seconds, as it only says that it worked after checking that nothing is left.
 - **Never wanted** keeps doing that for you, whenever the police have something on you.
 - **People still see you.** Witnesses can report you and you may hear it on the police radio, officers who can see you may spot you again, and gangs don't care about police records.
 
