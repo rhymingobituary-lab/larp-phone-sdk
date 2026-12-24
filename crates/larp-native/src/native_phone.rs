@@ -193,6 +193,16 @@ fn claim_phone_owner(owner: &AtomicU8, handle: u8) -> bool {
     }
 }
 
+/// The app that Select opens: the selected one, or without any the one whose tile it was pressed on.
+/// After a page turn the game does not always say which tile is selected.
+#[cfg(any(windows, test))]
+fn app_to_launch(selected: u32, tile: Option<u32>, on_page: &[u32]) -> Option<u32> {
+    if selected != 0 {
+        return Some(selected);
+    }
+    tile.filter(|id| on_page.contains(id))
+}
+
 /// Process-local C-ABI handle stored in [`OwnedTickHub::native_phone_ptr`].
 #[repr(C)]
 pub struct SharedNativePhone {
@@ -533,7 +543,7 @@ mod platform {
     use std::ffi::CStr;
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -567,6 +577,12 @@ mod platform {
         InitMutexGuard(h)
     }
 
+    /// Seconds since the phone was hooked, to tell quick presses from ones long after another.
+    fn uptime() -> f32 {
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
+    }
+
     /// Lightweight one-line-per-event diagnostic log written to `sandbox-logs/native_phone.log`.
     fn trace_log(msg: &str) {
         static LOG_LOCK: Mutex<()> = Mutex::new(());
@@ -582,8 +598,26 @@ mod platform {
             .append(true)
             .open(base.join("native_phone.log"))
         {
-            let _ = writeln!(f, "[native_phone] {msg}");
+            let _ = writeln!(f, "[native_phone] {:.2} {msg}", uptime());
         }
+    }
+
+    /// The id of the tile in slot `index` of the page that is showing.
+    unsafe fn tile_at(state: &BridgeState, home: u64, index: u32) -> Option<u32> {
+        let grid = read_grid_bounds(state, home)?;
+        (index < grid.count).then(|| read_tile_fields(&grid, index)).flatten().map(|tile| tile.id)
+    }
+
+    /// Logs a press the phone did nothing with: which tile it was on, and which one was thought
+    /// to be selected.
+    unsafe fn trace_ignored(state: &BridgeState, home: u64, why: &str, event: [u32; 3]) {
+        let [kind, index, param] = event;
+        let tile = tile_at(state, home, index);
+        let selected = state.focus.lock().map(|focus| (focus.app_id, focus.slot)).ok();
+        let page = state.pages.lock().map(|pages| pages.page_index + 1).ok();
+        trace_log(&format!(
+            "ignored ({why}): event={kind:#010x} slot={index} param={param:#010x} tile={tile:#010x?} selected={selected:x?} page={page:?}"
+        ));
     }
 
     // -----------------------------------------------------------------------
@@ -3121,6 +3155,9 @@ mod platform {
         }
 
         let inputs = safe_read::<u8>(home + PHONE_FIELD_ENABLE_INPUTS).unwrap_or(0);
+        if inputs != 1 && ev_type != 0 {
+            trace_ignored(state, home, "inputs off", [ev_type, ev_index, ev_param]);
+        }
         if inputs != 1 || ev_param == PHONE_EVENT_EXIT {
             state.accept_record.store(0, Ordering::Release);
             restore_phone_focus(state, home, false);
@@ -3129,10 +3166,24 @@ mod platform {
 
         // Launch custom app on Select (`Space` / `A`)
         if ev_type == PHONE_EVENT_SELECT && ev_param == PHONE_EVENT_LAUNCH {
-            let focus = match state.focus.lock() {
+            let mut focus = match state.focus.lock() {
                 Ok(g) => *g,
                 Err(_) => return,
             };
+            if focus.app_id == 0 {
+                let on_page: Vec<(u32, u8)> = state
+                    .apps
+                    .lock()
+                    .map(|apps| apps.iter().filter(|a| a.added).map(|a| (a.app_id, a.handle)).collect())
+                    .unwrap_or_default();
+                let ids: Vec<u32> = on_page.iter().map(|app| app.0).collect();
+                let tile = tile_at(state, home, ev_index);
+                if let Some(id) = app_to_launch(0, tile, &ids) {
+                    trace_log(&format!("no tile was selected: opening the one at slot={ev_index}"));
+                    focus.app_id = id;
+                    focus.ns_tag = on_page.iter().find(|app| app.0 == id).map_or(0, |app| app.1);
+                }
+            }
             if focus.app_id != 0 {
                 let _ = safe_write(record_ptr, 0u32);
                 let repeat = state.accept_record.load(Ordering::Acquire) == record_ptr
@@ -3156,6 +3207,10 @@ mod platform {
                     }
                 }
                 return;
+            }
+            let on_our_page = state.pages.lock().is_ok_and(|pages| pages.page_index > 0);
+            if on_our_page {
+                trace_ignored(state, home, "no tile selected", [ev_type, ev_index, ev_param]);
             }
             state.accept_record.store(0, Ordering::Release);
             return;
@@ -3191,6 +3246,9 @@ mod platform {
             .and_then(|apps| apps.iter().find(|a| a.added && a.app_id == ev_param).copied());
 
         let Some(app) = matched else {
+            if state.pages.lock().is_ok_and(|pages| pages.page_index > 0) {
+                trace_ignored(state, home, "selected tile is not ours", [ev_type, ev_index, ev_param]);
+            }
             return; // stock tile: let the stock phone script handle its pill normally
         };
 
@@ -3824,6 +3882,15 @@ mod tests {
         assert_eq!(PhoneFocus::from_wire(0x80 | owner.load(Ordering::Acquire)), PhoneFocus::App(6));
         assert_eq!(PhoneFocus::from_wire(1), PhoneFocus::LegacyApp);
         assert_eq!(PhoneFocus::from_wire(0), PhoneFocus::Home);
+    }
+
+    #[test]
+    fn select_opens_the_tile_it_is_on_even_if_no_selection_was_told() {
+        let ours = [0x5641_0004, 0x5641_0009];
+        assert_eq!(app_to_launch(0x5641_0009, Some(0x5641_0004), &ours), Some(0x5641_0009), "the selected one first");
+        assert_eq!(app_to_launch(0, Some(0x5641_0004), &ours), Some(0x5641_0004));
+        assert_eq!(app_to_launch(0, Some(0x1234), &ours), None, "one of the game's own tiles");
+        assert_eq!(app_to_launch(0, None, &ours), None);
     }
 
     #[test]

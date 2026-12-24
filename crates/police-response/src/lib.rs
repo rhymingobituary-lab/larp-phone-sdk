@@ -120,6 +120,7 @@ impl PoliceResponseMod {
 
 #[cfg(windows)]
 mod win_entry {
+    use std::collections::BTreeSet;
     use std::sync::{Mutex, OnceLock};
 
     use super::*;
@@ -146,6 +147,11 @@ mod win_entry {
         logged_first_tick: bool,
         last_blocked_logged: u32,
         last_gang_scan: Option<u32>,
+        /// The incidents in progress whose outcome is in the log, and who was near meanwhile: how
+        /// many known gang members at most, and the models of the others.
+        told: BTreeSet<u32>,
+        most_gang_seen: usize,
+        others_seen: BTreeSet<u64>,
     }
 
     struct LiveRuntime {
@@ -197,8 +203,13 @@ mod win_entry {
         }
     }
 
-    /// The known gang members around the player.
-    fn nearby_gang(ctx: GameContext, registry: &NativeRegistry, player: EntityHandle) -> Vec<NearbyPed> {
+    /// The known gang members around the player. The models of everyone else go into `others`.
+    fn nearby_gang(
+        ctx: GameContext,
+        registry: &NativeRegistry,
+        player: EntityHandle,
+        others: &mut BTreeSet<u64>,
+    ) -> Vec<NearbyPed> {
         nearby_peds(ctx, registry, player)
             .into_iter()
             .filter_map(|ped| {
@@ -209,6 +220,7 @@ mod win_entry {
                 };
                 let group = RelationshipGroup::from_ped_model(model);
                 if !group.is_identified_gang() {
+                    others.insert(model);
                     return None;
                 }
                 match ctx.call(
@@ -240,6 +252,9 @@ mod win_entry {
         let incidents = unsafe { police_hooks::poll_player_wanted_incidents(player.0[0] as u32) };
         st.mod_state.controller.sync_active(&incidents);
         if incidents.is_empty() {
+            st.told.clear();
+            st.others_seen.clear();
+            st.most_gang_seen = 0;
             return Vec::new();
         }
 
@@ -257,11 +272,13 @@ mod win_entry {
         let undecided = incidents.iter().any(|&id| st.mod_state.controller.can_classify(id));
         let gang = if undecided && scan_due && mission_state.allows_delay() && ctx.has_script_handler() {
             st.last_gang_scan = Some(timer_ms);
-            nearby_gang(ctx, &rt.registry, player)
+            nearby_gang(ctx, &rt.registry, player, &mut st.others_seen)
         } else {
             Vec::new()
         };
 
+        st.told.retain(|id| incidents.contains(id));
+        st.most_gang_seen = st.most_gang_seen.max(gang.len());
         let mut held = Vec::new();
         for id in incidents {
             let held_before = st.mod_state.controller.gate(id) == Gate::Hold;
@@ -282,7 +299,13 @@ mod win_entry {
                 ));
             }
             if gate == Gate::Hold {
+                st.told.insert(id);
                 held.push(id);
+            } else if !st.mod_state.controller.can_classify(id) && st.told.insert(id) {
+                rt.logger.info(&format!(
+                    "incident {id}: not held, as at most {} known gang members were near ({mission_state:?}, major={is_major_crime}); other models: {:x?}",
+                    st.most_gang_seen, st.others_seen
+                ));
             }
         }
         held
@@ -416,6 +439,9 @@ mod win_entry {
                 logged_first_tick: false,
                 last_blocked_logged: 0,
                 last_gang_scan: None,
+                told: BTreeSet::new(),
+                others_seen: BTreeSet::new(),
+                most_gang_seen: 0,
             }),
             _tick: tick,
         });

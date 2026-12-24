@@ -24,11 +24,27 @@ struct FakeGame {
     phone_owner: Cell<Option<u8>>,
     on_map: Cell<Option<[f32; 3]>>,
     map_unreadable: Cell<bool>,
+    /// The map shows a new marker only once [`FakeGame::map_catches_up`] is called.
+    map_is_slow: Cell<bool>,
+    not_shown_yet: Cell<Option<Step>>,
 }
 
 impl FakeGame {
     fn take(&self) -> Vec<String> {
         self.did.take()
+    }
+
+    fn map_catches_up(&self) {
+        if let Some(step) = self.not_shown_yet.take() {
+            self.show_on_map(step);
+        }
+    }
+
+    fn show_on_map(&self, step: Step) {
+        self.on_map.set(match step {
+            Step::Set(at) => Some(at),
+            Step::Clear => None,
+        });
     }
 
     fn launch(&self, host: &HostService, handle: u8) {
@@ -93,10 +109,11 @@ impl Game for FakeGame {
     }
 
     fn write_waypoint(&self, step: Step) -> bool {
-        self.on_map.set(match step {
-            Step::Set(at) => Some(at),
-            Step::Clear => None,
-        });
+        if self.map_is_slow.get() {
+            self.not_shown_yet.set(Some(step));
+        } else {
+            self.show_on_map(step);
+        }
         true
     }
 
@@ -404,6 +421,48 @@ fn destination_waits_for_tick_and_restores_only_its_own_marker() {
     host.request_waypoint(app, None);
     host.tick(&game, 96);
     assert_eq!(game.on_map.get(), Some(OTHER));
+}
+
+#[test]
+fn a_marker_the_map_shows_late_still_belongs_to_the_app() {
+    const MINE: [f32; 3] = [500.0, 500.0, 5.0];
+    for players_own in [Some(MINE), None] {
+        let (host, app) = host_with_app();
+        let game = FakeGame::default();
+        game.on_map.set(players_own);
+        game.map_is_slow.set(true);
+        game.launch(&host, app);
+        host.tick(&game, 0);
+        host.request_waypoint(app, Some(MEETUP));
+        host.tick(&game, 16);
+        host.tick(&game, 32);
+        game.map_catches_up();
+        host.tick(&game, 48);
+        assert_eq!(game.on_map.get(), Some(MEETUP));
+
+        game.map_is_slow.set(false);
+        host.request_waypoint(app, None);
+        host.tick(&game, 64);
+        assert_eq!(game.on_map.get(), players_own, "back to how the player had it");
+    }
+}
+
+#[test]
+fn a_marker_set_while_the_apps_is_not_shown_yet_is_the_players() {
+    const NEW: [f32; 3] = [-700.0, 90.0, 5.0];
+    let (host, app) = host_with_app();
+    let game = FakeGame::default();
+    game.map_is_slow.set(true);
+    game.launch(&host, app);
+    host.tick(&game, 0);
+    host.request_waypoint(app, Some(MEETUP));
+    host.tick(&game, 16);
+    game.on_map.set(Some(NEW));
+    host.tick(&game, 32);
+    game.map_is_slow.set(false);
+    host.request_waypoint(app, None);
+    host.tick(&game, 48);
+    assert_eq!(game.on_map.get(), Some(NEW));
 }
 
 #[test]

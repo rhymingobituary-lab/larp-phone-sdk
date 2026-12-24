@@ -27,6 +27,8 @@ pub(crate) struct WaypointLease {
     handle: u8,
     marked: [f32; 3],
     previous: Option<[f32; 3]>,
+    /// What was on the map when it was marked, until the map shows the new marker.
+    waiting_over: Option<Option<[f32; 3]>>,
 }
 
 impl WaypointLease {
@@ -34,8 +36,22 @@ impl WaypointLease {
         on_map.is_some_and(|at| waypoint_matches(at, self.marked))
     }
 
+    /// Gives up the marker once the player has replaced or removed it. The map may take a moment to
+    /// show a new one, and until then what was there before does not count as a replacement.
     pub fn notice_replacement(lease: &mut Option<Self>, on_map: Option<[f32; 3]>) {
-        if lease.is_some_and(|lease| !lease.matches(on_map)) {
+        let Some(current) = lease else {
+            return;
+        };
+        if current.matches(on_map) {
+            current.waiting_over = None;
+            return;
+        }
+        let is_as_before = current.waiting_over.is_some_and(|before| match (before, on_map) {
+            (Some(before), Some(now)) => waypoint_matches(before, now),
+            (_, None) => true,
+            (None, Some(_)) => false,
+        });
+        if !is_as_before {
             *lease = None;
         }
     }
@@ -62,7 +78,7 @@ impl WaypointLease {
             if !game.write_waypoint(Step::Set(marked)) {
                 return WaypointStatus::Refused;
             }
-            *lease = Some(Self { handle, marked, previous });
+            *lease = Some(Self { handle, marked, previous, waiting_over: Some(on_map) });
         } else if let Some(current) = lease {
             let step = current.previous.map_or(Step::Clear, Step::Set);
             if !game.write_waypoint(step) {
