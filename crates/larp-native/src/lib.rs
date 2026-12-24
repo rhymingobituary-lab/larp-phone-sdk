@@ -30,6 +30,7 @@ pub mod peds;
 pub mod phone_ui;
 pub mod plate;
 pub mod prop;
+pub mod prop_set;
 pub mod spaces;
 pub mod save;
 pub mod script_type;

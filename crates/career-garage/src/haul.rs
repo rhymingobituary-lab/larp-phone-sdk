@@ -101,6 +101,10 @@ pub struct Haul {
 }
 
 impl Haul {
+    pub fn is_hitched(&self) -> bool {
+        matches!(self.state, State::Hitched { .. })
+    }
+
     pub fn is_delivered(&self) -> bool {
         self.state == DELIVERED
     }

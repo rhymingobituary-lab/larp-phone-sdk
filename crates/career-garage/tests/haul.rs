@@ -180,3 +180,16 @@ fn what_is_said_about_the_trailer_fits_on_a_card() {
         assert!(fits_on_card(text), "{text}");
     }
 }
+
+#[test]
+fn it_counts_as_hitched_only_while_it_holds() {
+    let mut haul = Haul::default();
+    haul.step(&standing(0));
+    haul.step(&Seen { is_hitched: Some(true), ..standing(100) });
+    assert!(!haul.is_hitched(), "the game says yes before it holds");
+    haul.step(&Seen { is_hitched: Some(true), ..standing(2_100) });
+    assert!(haul.is_hitched());
+    haul.step(&seen(2_200));
+    haul.step(&seen(3_200));
+    assert!(!haul.is_hitched(), "it came off");
+}

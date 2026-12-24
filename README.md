@@ -149,7 +149,7 @@ Every mod is a **completely standalone Windows x64 DLL** — remove any `.dll` w
 
 > **Other people's phone apps:** a mod that uses `larp_phone_host.dll` can charge your BuckMe account at any time, open on the phone or not. You get a card naming the app each time, but only install apps you trust.
 
-> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and mail jobs, buying a business and collecting its daily rent work too. The truck job's trailer, being paid for a truck delivery, the garage remembering how you left a vehicle, app waypoints and car delivery are new or untested in game. The police delay has not been seen to hold anyone back in our logs so far. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
+> **Alpha:** expect rough edges, and back up your saves. The phone, BuckMe balance and payments, map blips and vehicle spawning work in game on GTA VI `1.0.2.1`. Taxi and food jobs have been played through many times, and mail jobs, buying a business and collecting its daily rent work too. The truck job's trailer and its load, being paid for a truck delivery, the garage remembering how you left a vehicle, app waypoints and car delivery are new or untested in game. The police delay has not been seen to hold anyone back in our logs so far. Purchases and jobs are unavailable during story missions. What you own is shared by all your story saves.
 
 > **Showroom controls:** This build suspends walk-in showroom controls while the phone is up. Update `larp_walkin_dealers.dll` to get this change.
 
@@ -170,7 +170,7 @@ Work vehicles are yours to use until you are paid; take one after that and it co
 
 ### WageSlave truck driver
 
-The truck waits with a trailer already hitched. At the destination, stop and unhitch it with **E** or **D-pad Right**, then park and get out to get paid. If the trailer comes off on the way, back up to it, stop and press the same button. A wrecked trailer ends the job without pay. Where there is no room for a trailer the truck comes by itself, and driving it to the destination is enough.
+The truck waits with a trailer already hitched, carrying a load on a flatbed or a shipping container in turn. At the destination, stop and unhitch it with **E** or **D-pad Right**, then park and get out to get paid. If the trailer comes off on the way, back up to it, stop and press the same button. A wrecked trailer ends the job without pay. Where there is no room for a trailer the truck comes by itself, and driving it to the destination is enough.
 
 ### My Garage
 

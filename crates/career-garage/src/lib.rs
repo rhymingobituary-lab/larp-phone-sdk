@@ -12,6 +12,7 @@ pub mod progress;
 pub mod reactions;
 pub mod shift;
 pub mod haul;
+pub mod load;
 pub mod inside;
 pub mod venues;
 
@@ -105,6 +106,7 @@ mod win_entry {
     use larp_native::staging::StagedVehicle;
     use larp_native::story::LiveStory;
     use larp_native::tick::{GameContext, TickRegistration};
+    use larp_native::prop_set::{name_hash, LivePropSets};
     use larp_native::trailer::LiveTrailers;
     use larp_native::waypoint::{LentWaypoint, LiveWaypoint};
 
@@ -235,6 +237,9 @@ mod win_entry {
         deadline_ms: Option<i32>,
         /// The truck it was made for.
         truck: Option<EntityHandle>,
+        /// What goes on it, and how many sets of props it had before that.
+        load: Option<crate::load::Load>,
+        sets_before: usize,
     }
 
     impl HaulRun {
@@ -324,6 +329,8 @@ mod win_entry {
         venue_stage: Option<VenuePickupStage>,
         food: Option<FoodRun>,
         haul: Option<HaulRun>,
+        /// How many trailers have had their load, for the next kind.
+        loads_done: u32,
         /// The marker once it was moved to a road, and when to look for one next.
         roadside_marker: Option<RoadMarker>,
         next_road_look_ms: i32,
@@ -373,6 +380,7 @@ mod win_entry {
         waypoint: Option<LiveWaypoint>,
         plates: Option<LivePlates>,
         trailers: Option<LiveTrailers>,
+        prop_sets: Option<LivePropSets>,
         bank: Option<LiveBank>,
         notifier: Option<LiveNotifier>,
         spawner: Option<LiveVehicleSpawner>,
@@ -637,6 +645,55 @@ mod win_entry {
         }
     }
 
+    /// Puts something on the hitched trailer. The job goes on the same if that cannot be done.
+    fn load_trailer(
+        ctx: GameContext,
+        rt: &LiveRuntime,
+        haul: &mut HaulRun,
+        loads_done: &mut u32,
+        trailer: EntityHandle,
+        has_stopped: bool,
+        now_ms: i32,
+    ) {
+        use crate::load::{Load, Order, Seen};
+        let Some(sets) = rt.prop_sets.as_ref() else {
+            return;
+        };
+        let load = haul.load.get_or_insert_with(|| Load::for_job(*loads_done, now_ms.unsigned_abs()));
+        let Some(set) = load.wanted().map(|cargo| name_hash(&cargo.name())) else {
+            return;
+        };
+        let is_known = sets.request(ctx, set);
+        let count = sets.count_on(ctx, trailer);
+        let seen = Seen {
+            now_ms,
+            is_known,
+            is_ready: is_known && sets.is_loaded(ctx, set),
+            is_on: count > haul.sets_before,
+            has_stopped,
+        };
+        match load.step(&seen) {
+            Some(Order::Put(cargo)) => {
+                haul.sets_before = count;
+                rt.logger.info(&format!("trailer load: putting on {} ({set:#010x}), {count} sets before", cargo.name()));
+                sets.put_on(ctx, trailer, set);
+            }
+            Some(Order::On(cargo)) => {
+                *loads_done += 1;
+                rt.logger.info(&format!("trailer load: {} is on, {count} sets now", cargo.name()));
+            }
+            Some(Order::LeaveEmpty) => {
+                *loads_done += 1;
+                rt.logger.warn("trailer load: none could be put on, so it stays empty");
+            }
+            None => {
+                if load.wanted().is_some_and(|next| name_hash(&next.name()) != set) {
+                    rt.logger.info(&format!("trailer load: {set:#010x} did not work out: {seen:?}"));
+                }
+            }
+        }
+    }
+
     /// Follows the trailer of a truck job for one tick.
     fn drive_haul(
         ctx: GameContext,
@@ -780,6 +837,9 @@ mod win_entry {
                 end_shift_unpaid(ctx, rt, st, why);
                 return;
             }
+        }
+        if let Some(trailer) = trailer.filter(|_| haul.rules.is_hitched()) {
+            load_trailer(ctx, rt, &mut haul, &mut st.loads_done, trailer, has_stopped, now_ms);
         }
         st.haul = Some(haul);
     }
@@ -2384,6 +2444,7 @@ mod win_entry {
             waypoint: LiveWaypoint::bind(&image),
             plates: LivePlates::bind(&image),
             trailers: LiveTrailers::bind(&image),
+            prop_sets: LivePropSets::bind(&image),
             bank,
             notifier,
             spawner,
@@ -2401,6 +2462,7 @@ mod win_entry {
                 venue_stage: None,
                 food: None,
                 haul: None,
+                loads_done: 0,
                 roadside_marker: None,
                 next_road_look_ms: 0,
                 ride: None,

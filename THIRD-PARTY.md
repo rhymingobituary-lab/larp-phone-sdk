@@ -61,7 +61,7 @@ The imported table supplies map pins and purchase prices. BuckMe Foreclosures pa
 - The names and coordinates of places (`career-garage/src/places.rs`, `venues.rs`, `jobs/`) and the names of vehicles come from VISE's catalogues (MIT, see section 1), which credit [gta6-runtime-hashes](https://github.com/shyncf-source/gta6-runtime-hashes) for the places.
 - The Lüser wordmark (`larp-native/assets/luser_wordmark_256.bin`) is drawn with the [Ubuntu font](https://design.ubuntu.com/font) (Ubuntu Font Licence 1.0). The font itself is not included.
 
-- The names and purpose of the natives that list a vehicle's parts (`larp-native/src/parts.rs`) and hitch a trailer (`trailer.rs`), and the names of the trailer models, come from [OpenRage's native database][openrage-natives] (MIT, Copyright (c) 2026 OpenRage contributors).
+- The names and purpose of the natives that list a vehicle's parts (`larp-native/src/parts.rs`), hitch a trailer (`trailer.rs`) and put a set of props on a vehicle (`prop_set.rs`), and the names of the trailer models and of their loads, come from [OpenRage's native database][openrage-natives] (MIT, Copyright (c) 2026 OpenRage contributors).
 
 ## Gang operation map positions
 
